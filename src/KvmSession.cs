@@ -460,8 +460,15 @@ namespace PhoneCorner
                 {
                     // Present a sound card to the phone only while sound is wanted, and its microphone
                     // only when the laptop mic is offered, so the phone keeps its own otherwise.
-                    _p.SyncUsbAudio(want, _s.KvmMic);
+                    int r = _p.SyncUsbAudio(want, _s.KvmMic);
                     synced = state;
+                    if (r == 1)
+                    {
+                        // The KVM is restarting: give it time, then connect at once.
+                        if (ct.WaitHandle.WaitOne(10000)) break;
+                        backoff = 3000;
+                        lastError = null;
+                    }
                 }
                 if (!want) { ct.WaitHandle.WaitOne(3000); continue; }
                 var ch = new AudioChannel(_p, _s);
@@ -492,7 +499,7 @@ namespace PhoneCorner
                     string msg = ex.GetBaseException().Message + (status != 0 ? " (HTTP " + status + ")" : "");
                     if (msg != lastError) Log.Write("audio: " + msg); // don't repeat the same failure
                     lastError = msg;
-                    backoff = Math.Min(backoff * 2, 60000);
+                    backoff = Math.Min(backoff * 2, 10000); // a KVM restart takes ~8 s: don't wait much longer
                 }
                 finally
                 {

@@ -70,7 +70,7 @@ namespace PhoneCorner
         /// Make the KVM present (or stop presenting) its USB headset to the target. Returns false when
         /// the firmware has no such setting. Changing it re-attaches USB on the KVM.
         /// </summary>
-        public virtual bool SyncUsbAudio(bool want, bool mic) { return false; }
+        public virtual int SyncUsbAudio(bool want, bool mic) { return -1; }
 
         /// <summary>Handle a non-pong message from the device; returns a status line or null.</summary>
         public virtual string OnMessage(byte[] m, int len) { return null; }
@@ -176,7 +176,7 @@ namespace PhoneCorner
         /// usb_audio = present a headset at all; usb_audio_mic = include its microphone (off keeps the
         /// phone on its own mic, e.g. for calls). Only keys the firmware has are touched.
         /// </summary>
-        public override bool SyncUsbAudio(bool want, bool mic)
+        public override int SyncUsbAudio(bool want, bool mic)
         {
             try
             {
@@ -185,12 +185,12 @@ namespace PhoneCorner
                 using (var resp = (HttpWebResponse)get.GetResponse())
                     cur = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadBody(resp));
                 object v, vm;
-                if (cur == null || !cur.TryGetValue("usb_audio", out v)) return false; // stock firmware
+                if (cur == null || !cur.TryGetValue("usb_audio", out v)) return -1; // stock firmware
                 var changes = new List<string>();
                 if (!(v is bool) || (bool)v != want) changes.Add("\"usb_audio\":" + (want ? "true" : "false"));
                 if (cur.TryGetValue("usb_audio_mic", out vm) && (!(vm is bool) || (bool)vm != mic))
                     changes.Add("\"usb_audio_mic\":" + (mic ? "true" : "false"));
-                if (changes.Count == 0) return true;
+                if (changes.Count == 0) return 0;
 
                 var put = Request("api/v1/settings", "PUT");
                 put.ContentType = "application/json";
@@ -198,12 +198,21 @@ namespace PhoneCorner
                 using (var rs = put.GetRequestStream()) rs.Write(body, 0, body.Length);
                 using ((HttpWebResponse)put.GetResponse()) { }
                 Log.Write("kvm: USB headset " + (want ? "on" : "off") + (want ? (mic ? " with microphone" : ", speaker only") : "") + " (" + string.Join(", ", changes) + ")");
-                return true;
+
+                // The firmware applies this by dropping off the bus and coming back. After the phone has
+                // recorded from the headset (Samsung's USB-audio offload), the phone stops answering on
+                // that port until the KVM really powers its USB down - which a restart does, in ~8 s.
+                var restart = Request("api/v1/system/restart", "POST");
+                restart.Headers["X-ESP-KVM"] = "1";
+                restart.ContentLength = 0;
+                using ((HttpWebResponse)restart.GetResponse()) { }
+                Log.Write("kvm: restarting the KVM so the phone sees the new USB device cleanly");
+                return 1;
             }
             catch (Exception ex)
             {
                 Log.Write("kvm: could not set usb_audio: " + ex.Message);
-                return false;
+                return -1;
             }
         }
 
