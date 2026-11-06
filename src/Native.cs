@@ -4,6 +4,34 @@ using System.Text;
 
 namespace PhoneCorner
 {
+    /// <summary>Processes added here are killed by Windows when Phone Corner exits for any reason.</summary>
+    internal static class KillWithUs
+    {
+        static IntPtr _job;
+
+        public static void Add(System.Diagnostics.Process p)
+        {
+            try
+            {
+                if (_job == IntPtr.Zero)
+                {
+                    _job = Native.CreateJobObject(IntPtr.Zero, null);
+                    var info = new Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                    // KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK (adb servers that scrcpy spawns stay out of the job).
+                    info.BasicLimitInformation.LimitFlags = 0x2000 | 0x1000;
+                    Native.SetInformationJobObject(_job, 9 /* JobObjectExtendedLimitInformation */, ref info,
+                        (uint)Marshal.SizeOf(typeof(Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION)));
+                }
+                if (!Native.AssignProcessToJobObject(_job, p.Handle))
+                    Log.Write("job: could not attach pid " + p.Id + " (error " + Marshal.GetLastWin32Error() + ")");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("job: " + ex.Message);
+            }
+        }
+    }
+
     internal static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -65,6 +93,37 @@ namespace PhoneCorner
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
         [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr hmon, int type, out uint dpiX, out uint dpiY);
         [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT p);
+
+        // ---- job object: child processes die with us, even if we crash or are killed ----
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateJobObject(IntPtr attrs, string name);
+        [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 
         public static string GetTitle(IntPtr hwnd)
         {

@@ -5,7 +5,7 @@ using System.Windows.Forms;
 namespace PhoneCorner
 {
     /// <summary>Where the phone window goes and how its corners are cut.</summary>
-    internal static class Dock
+    internal static class Placement
     {
         public static Screen TargetScreen(Settings s)
         {

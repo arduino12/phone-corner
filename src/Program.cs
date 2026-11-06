@@ -61,6 +61,39 @@ namespace PhoneCorner
             RegisterHotkey();
             StartMode();
             BuildMenu();
+            _toolbar = new PhoneToolbar(() => _s, () => _mode, ConfirmAndExit, OnDragEnd);
+            _toolbar.Show();
+        }
+
+        PhoneToolbar _toolbar;
+
+        void ConfirmAndExit()
+        {
+            var answer = MessageBox.Show(_toolbar,
+                "Close Phone Corner?\n\nThe phone window goes away until you start Phone Corner again.",
+                "Phone Corner", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (answer == DialogResult.Yes) ExitApp();
+        }
+
+        /// <summary>The phone was dropped somewhere: snap to the nearest corner of that screen.</summary>
+        void OnDragEnd(Point center)
+        {
+            var screen = Screen.FromPoint(center);
+            var w = screen.WorkingArea;
+            string oldMonitor = _s.Monitor;
+            _s.Corner = (center.Y < w.Top + w.Height / 2 ? "top" : "bottom") + "-" + (center.X < w.Left + w.Width / 2 ? "left" : "right");
+            _s.Monitor = screen.Primary ? "primary" : screen.DeviceName;
+            _s.Save();
+            if (_mode == null) return;
+            _mode.SetDragging(false);
+            _mode.Relayout();
+            if (_s.Monitor != oldMonitor) ReconnectIfMatchingWindow();
+        }
+
+        /// <summary>In "match window" resolution the phone encodes at the window size, so a new size needs a new stream.</summary>
+        void ReconnectIfMatchingWindow()
+        {
+            if (_mode != null && _s.Mode != "kvm" && _s.MaxSize < 0) _mode.Reconnect();
         }
 
         // ------------------------------------------------------------------ mode lifecycle
@@ -130,9 +163,30 @@ namespace PhoneCorner
             foreach (int pct in new[] { 40, 50, 60, 70, 80, 90 })
             {
                 int p = pct;
-                size.DropDownItems.Add(Radio(p + "% of screen height", _s.SizePercent == p, () => ChangeAndSave(() => _s.SizePercent = p, false)));
+                size.DropDownItems.Add(Radio(p + "% of screen height", _s.SizePercent == p, () =>
+                {
+                    ChangeAndSave(() => _s.SizePercent = p, false);
+                    ReconnectIfMatchingWindow();
+                }));
             }
             m.Items.Add(size);
+
+            var res = new ToolStripMenuItem("Resolution");
+            if (_s.Mode == "kvm")
+            {
+                res.DropDownItems.Add(new ToolStripMenuItem("KVM: fixed by the HDMI capture (phone ≈ 500×1080 inside 1920×1080)") { Enabled = false });
+            }
+            else
+            {
+                res.DropDownItems.Add(Radio("Match window (sharpest, lowest latency)", _s.MaxSize < 0, () => ChangeAndSave(() => _s.MaxSize = -1, true)));
+                foreach (int px in new[] { 1280, 1600, 1920 })
+                {
+                    int v = px;
+                    res.DropDownItems.Add(Radio(v + " px (long side)", _s.MaxSize == v, () => ChangeAndSave(() => _s.MaxSize = v, true)));
+                }
+                res.DropDownItems.Add(Radio("Original (phone's native resolution)", _s.MaxSize == 0, () => ChangeAndSave(() => _s.MaxSize = 0, true)));
+            }
+            m.Items.Add(res);
 
             var corner = new ToolStripMenuItem("Corner");
             foreach (var c in new[] { "bottom-right", "bottom-left", "top-right", "top-left" })
@@ -268,6 +322,7 @@ namespace PhoneCorner
 
         void ExitApp()
         {
+            if (_toolbar != null) { _toolbar.Dispose(); _toolbar = null; }
             StopMode();
             Native.UnregisterHotKey(_hotkeyWindow.Handle, HotkeyId);
             _hotkeyWindow.DestroyHandle();

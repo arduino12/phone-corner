@@ -36,6 +36,11 @@ namespace PhoneCorner
         public string WifiAddress { get; set; }
         /// <summary>While on USB, switch adbd to TCP/IP so the cable can be pulled later.</summary>
         public bool PrepareWifiOverUsb { get; set; }
+        /// <summary>
+        /// Video resolution (long side). -1 = match the window (phone encodes at window size: sharpest,
+        /// least bandwidth), 0 = phone's native resolution, N = cap at N pixels. Anything but -1 uses
+        /// the OpenGL renderer, whose mipmaps keep downscaled text clean.
+        /// </summary>
         public int MaxSize { get; set; }
         public int MaxFps { get; set; }
         public string VideoBitRate { get; set; }
@@ -56,6 +61,17 @@ namespace PhoneCorner
         public bool KvmAutoCrop { get; set; }
         /// <summary>Show fps / latency numbers on the KVM window.</summary>
         public bool ShowStats { get; set; }
+        /// <summary>Phone screen short side / long side (S24: 1080 / 2340). Used to find the phone inside the HDMI frame.</summary>
+        public double KvmPhoneAspect { get; set; }
+        /// <summary>
+        /// What the KVM's absolute pointer range covers on the phone: "phone" (its own screen, the
+        /// usual case in screen-mirroring) or "frame" (the whole HDMI picture, e.g. Samsung DeX).
+        /// </summary>
+        public string KvmInputSpace { get; set; }
+        /// <summary>Relative (trackpad) mode: cursor counts per window pixel.</summary>
+        public double KvmRelativeGain { get; set; }
+        /// <summary>SHA-1 of the KVM's self-signed certificate, pinned on first connect.</summary>
+        public string KvmCertThumbprint { get; set; }
 
         public Settings()
         {
@@ -73,7 +89,7 @@ namespace PhoneCorner
             Connection = "auto";
             WifiAddress = "";
             PrepareWifiOverUsb = true;
-            MaxSize = 1280;
+            MaxSize = -1;
             MaxFps = 60;
             VideoBitRate = "8M";
             TurnScreenOff = false;
@@ -87,6 +103,10 @@ namespace PhoneCorner
             KvmPointer = "absolute";
             KvmAutoCrop = true;
             ShowStats = true;
+            KvmPhoneAspect = 1080.0 / 2340.0;
+            KvmInputSpace = "phone";
+            KvmRelativeGain = 3.0;
+            KvmCertThumbprint = "";
         }
 
         public static string FilePath

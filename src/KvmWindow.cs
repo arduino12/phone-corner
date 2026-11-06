@@ -1,0 +1,330 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace PhoneCorner
+{
+    /// <summary>
+    /// The phone picture coming from the KVM, in a borderless rounded window that never takes
+    /// focus. Touch arrives as WM_POINTER (handled here so Windows doesn't turn it into mouse
+    /// clicks or press-and-hold right-clicks) and goes out as the KVM's USB pointer events.
+    /// </summary>
+    internal sealed class KvmWindow : Form
+    {
+        const int WM_MOUSEACTIVATE = 0x0021;
+        const int MA_NOACTIVATE = 3;
+        const int WM_POINTERUPDATE = 0x0245, WM_POINTERDOWN = 0x0246, WM_POINTERUP = 0x0247;
+        const int WM_TABLET_QUERYSYSTEMGESTURESTATUS = 0x02CC;
+        const uint POINTER_FLAG_INCONTACT = 0x0004, POINTER_FLAG_PRIMARY = 0x2000;
+
+        readonly Settings _s;
+        readonly object _frameLock = new object();
+        readonly Stopwatch _clock = Stopwatch.StartNew();
+        readonly Timer _longPress = new Timer { Interval = 350 };
+        readonly Timer _overlay = new Timer { Interval = 500 };
+        readonly Font _statsFont = new Font("Segoe UI", 8f);
+        readonly Font _msgFont = new Font("Segoe UI", 9.5f);
+        Bitmap _frame;
+        volatile bool _invalidatePending;
+        string _statusText = "Starting…";
+
+        // pointer state
+        int _buttons;
+        double _lastU = 0.5, _lastV = 0.5;
+        Point _relLast, _relDownAt;
+        long _relDownTime;
+        bool _relMoved, _relDragging, _touchActive;
+        double _relRemX, _relRemY;
+
+        public KvmSession Session { get; set; }
+
+        public KvmWindow(Settings s)
+        {
+            _s = s;
+            Text = "PhoneCorner KVM";
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.Black;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
+            _longPress.Tick += (o, e) => OnLongPress();
+            _overlay.Tick += (o, e) => { if (_s.ShowStats || _frame == null) Invalidate(); };
+            _overlay.Start();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= (int)(Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE);
+                return cp;
+            }
+        }
+
+        public string StatusText
+        {
+            get { return _statusText; }
+            set { _statusText = value; Invalidate(); }
+        }
+
+        /// <summary>Called on the video thread with a bitmap already sized to the window.</summary>
+        public void PushFrame(Bitmap b)
+        {
+            Bitmap old;
+            lock (_frameLock)
+            {
+                old = _frame;
+                _frame = b;
+            }
+            if (old != null) old.Dispose();
+            if (_invalidatePending || !IsHandleCreated || IsDisposed) return;
+            _invalidatePending = true;
+            try
+            {
+                BeginInvoke((Action)(() => { _invalidatePending = false; Invalidate(); }));
+            }
+            catch (InvalidOperationException) { _invalidatePending = false; }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            bool drew = false;
+            lock (_frameLock)
+            {
+                if (_frame != null)
+                {
+                    if (_frame.Size == ClientSize)
+                        g.DrawImageUnscaled(_frame, 0, 0);
+                    else
+                    {
+                        g.InterpolationMode = InterpolationMode.Bilinear;
+                        g.DrawImage(_frame, ClientRectangle);
+                    }
+                    drew = true;
+                }
+            }
+            if (!drew)
+            {
+                g.Clear(Color.FromArgb(18, 20, 24));
+                var r = ClientRectangle;
+                r.Inflate(-16, -16);
+                TextRenderer.DrawText(g, _statusText, _msgFont, r, Color.FromArgb(200, 210, 220),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+            }
+            var session = Session;
+            if (_s.ShowStats && session != null)
+            {
+                string text = session.Name + "  " + session.StatsLine;
+                int inset = Math.Max(6, Placement.RadiusFor(_s, ClientSize) / 2);
+                var size = TextRenderer.MeasureText(g, text, _statsFont, new Size(ClientSize.Width - 2 * inset, 200), TextFormatFlags.WordBreak);
+                var box = new Rectangle(inset, inset, Math.Min(ClientSize.Width - 2 * inset, size.Width + 8), size.Height + 4);
+                using (var bg = new SolidBrush(Color.FromArgb(150, 0, 0, 0))) g.FillRectangle(bg, box);
+                TextRenderer.DrawText(g, text, _statsFont, new Rectangle(box.X + 4, box.Y + 2, box.Width - 8, box.Height), Color.FromArgb(120, 255, 160), TextFormatFlags.WordBreak);
+            }
+        }
+
+        // ================================================================== input plumbing
+
+        protected override void WndProc(ref Message m)
+        {
+            switch (m.Msg)
+            {
+                case WM_MOUSEACTIVATE:
+                    m.Result = (IntPtr)MA_NOACTIVATE;
+                    return;
+                case WM_TABLET_QUERYSYSTEMGESTURESTATUS:
+                    // No press-and-hold right-click, no tap feedback, no flicks.
+                    m.Result = (IntPtr)(0x00000001 | 0x00000008 | 0x00000010 | 0x00010000);
+                    return;
+                case WM_POINTERDOWN:
+                case WM_POINTERUPDATE:
+                case WM_POINTERUP:
+                    {
+                        long wp = m.WParam.ToInt64(), lp = m.LParam.ToInt64();
+                        uint flags = (uint)((wp >> 16) & 0xFFFF);
+                        if ((flags & POINTER_FLAG_PRIMARY) != 0)
+                        {
+                            var pt = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                            if (m.Msg == WM_POINTERDOWN) TouchDown(pt);
+                            else if (m.Msg == WM_POINTERUP) TouchUp(pt);
+                            else if ((flags & POINTER_FLAG_INCONTACT) != 0) TouchMove(pt);
+                        }
+                        m.Result = IntPtr.Zero; // handled: no mouse promotion
+                        return;
+                    }
+            }
+            base.WndProc(ref m);
+        }
+
+        bool Relative { get { return _s.KvmPointer == "relative"; } }
+
+        void Norm(Point p, out double u, out double v)
+        {
+            u = ClientSize.Width > 1 ? Math.Max(0, Math.Min(1, p.X / (double)(ClientSize.Width - 1))) : 0.5;
+            v = ClientSize.Height > 1 ? Math.Max(0, Math.Min(1, p.Y / (double)(ClientSize.Height - 1))) : 0.5;
+        }
+
+        void SendAbsMove(Point p)
+        {
+            var ss = Session;
+            if (ss == null) return;
+            double u, v, nx, ny;
+            Norm(p, out u, out v);
+            _lastU = u; _lastV = v;
+            ss.MapToDevice(u, v, out nx, out ny);
+            ss.Send(ss.Protocol.Abs(_buttons, nx, ny), true);
+        }
+
+        void SetButtons(int b)
+        {
+            var ss = Session;
+            if (ss == null || b == _buttons) { _buttons = b; return; }
+            double nx, ny;
+            ss.MapToDevice(_lastU, _lastV, out nx, out ny);
+            ss.Send(ss.Protocol.Buttons(_buttons, b, nx, ny, Relative));
+            _buttons = b;
+        }
+
+        void SendRel(Point p)
+        {
+            var ss = Session;
+            if (ss == null) return;
+            double gx = (p.X - _relLast.X) * _s.KvmRelativeGain + _relRemX;
+            double gy = (p.Y - _relLast.Y) * _s.KvmRelativeGain + _relRemY;
+            int dx = (int)Math.Truncate(gx), dy = (int)Math.Truncate(gy);
+            _relRemX = gx - dx; _relRemY = gy - dy;
+            _relLast = p;
+            if (dx != 0 || dy != 0) ss.Send(ss.Protocol.Rel(_buttons, dx, dy));
+        }
+
+        // ---- touch: absolute = finger is the pointer; relative = trackpad (tap = click, hold = drag) ----
+
+        void TouchDown(Point p)
+        {
+            _touchActive = true;
+            if (!Relative)
+            {
+                SendAbsMove(p);
+                SetButtons(_buttons | 1);
+                return;
+            }
+            _relLast = _relDownAt = p;
+            _relDownTime = _clock.ElapsedMilliseconds;
+            _relMoved = _relDragging = false;
+            _relRemX = _relRemY = 0;
+            _longPress.Stop();
+            _longPress.Start();
+        }
+
+        void TouchMove(Point p)
+        {
+            if (!_touchActive) return;
+            if (!Relative) { SendAbsMove(p); return; }
+            if (Math.Abs(p.X - _relDownAt.X) > 8 || Math.Abs(p.Y - _relDownAt.Y) > 8)
+            {
+                _relMoved = true;
+                _longPress.Stop();
+            }
+            SendRel(p);
+        }
+
+        void TouchUp(Point p)
+        {
+            if (!_touchActive) return;
+            _touchActive = false;
+            if (!Relative)
+            {
+                SendAbsMove(p);
+                SetButtons(_buttons & ~1);
+                return;
+            }
+            _longPress.Stop();
+            if (_relDragging)
+                SetButtons(_buttons & ~1);
+            else if (!_relMoved && _clock.ElapsedMilliseconds - _relDownTime < 300)
+            {
+                SetButtons(_buttons | 1);
+                SetButtons(_buttons & ~1);
+            }
+            _relDragging = false;
+        }
+
+        void OnLongPress()
+        {
+            _longPress.Stop();
+            if (!_touchActive || _relMoved || !Relative) return;
+            _relDragging = true;
+            SetButtons(_buttons | 1);
+        }
+
+        // ---- a real mouse works too (hover, right-click = Android "back", wheel = scroll) ----
+
+        static int Bit(MouseButtons b)
+        {
+            switch (b)
+            {
+                case MouseButtons.Left: return 1;
+                case MouseButtons.Right: return 2;
+                case MouseButtons.Middle: return 4;
+            }
+            return 0;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (Relative) _relLast = e.Location; else SendAbsMove(e.Location);
+            SetButtons(_buttons | Bit(e.Button));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_touchActive) return;
+            if (Relative) SendRel(e.Location); else SendAbsMove(e.Location);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            SetButtons(_buttons & ~Bit(e.Button));
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            if (Relative) _relLast = PointToClient(Cursor.Position);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            var ss = Session;
+            if (ss == null) return;
+            int steps = e.Delta / 120;
+            if (steps == 0) steps = Math.Sign(e.Delta);
+            double nx, ny;
+            ss.MapToDevice(_lastU, _lastV, out nx, out ny);
+            ss.Send(ss.Protocol.Wheel(_buttons, nx, ny, steps, Relative), false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _longPress.Dispose();
+                _overlay.Dispose();
+                _statsFont.Dispose();
+                _msgFont.Dispose();
+                lock (_frameLock)
+                {
+                    if (_frame != null) _frame.Dispose();
+                    _frame = null;
+                }
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

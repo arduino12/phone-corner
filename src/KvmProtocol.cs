@@ -1,0 +1,403 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace PhoneCorner
+{
+    /// <summary>A failure the user can act on (wrong password, wrong codec, ...).</summary>
+    internal sealed class KvmException : Exception
+    {
+        public KvmException(string message) : base(message) { }
+    }
+
+    /// <summary>
+    /// Wire format of one IP-KVM. Coordinates are normalized 0..1; buttons are a bitmask
+    /// (1 = left, 2 = right, 4 = middle).
+    /// </summary>
+    internal abstract class KvmProtocol
+    {
+        protected readonly Settings S;
+        protected readonly Uri Base;
+        protected readonly CookieContainer Cookies = new CookieContainer();
+
+        protected KvmProtocol(Settings s)
+        {
+            S = s;
+            string url = (s.KvmUrl ?? "").Trim();
+            if (url.Length == 0) throw new KvmException("Set KvmUrl in settings (e.g. https://192.168.1.50)");
+            if (!url.Contains("://")) url = "https://" + url;
+            Base = new Uri(url.TrimEnd('/') + "/");
+        }
+
+        public abstract string Name { get; }
+        public abstract void Login();
+        public abstract HttpWebRequest StreamRequest();
+        public abstract Uri WsUri { get; }
+        public abstract void ConfigureWs(ClientWebSocket ws);
+        public abstract List<byte[]> OnConnect(bool relative);
+        public abstract byte[] Ping();
+        public abstract bool IsPong(byte[] m, int len);
+        public abstract byte[] Abs(int buttons, double nx, double ny);
+        /// <summary>Messages that move the button state from oldB to newB (pointer is at nx, ny).</summary>
+        public abstract List<byte[]> Buttons(int oldB, int newB, double nx, double ny, bool relative);
+        public abstract List<byte[]> Rel(int buttons, int dx, int dy);
+        public abstract byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative);
+        /// <summary>Handle a non-pong message from the device; returns a status line or null.</summary>
+        public virtual string OnMessage(byte[] m, int len) { return null; }
+        /// <summary>Extra numbers from the device for the stats overlay, or null.</summary>
+        public virtual string PollDeviceStats() { return null; }
+
+        protected Uri WsBase
+        {
+            get { return new Uri((Base.Scheme == "https" ? "wss" : "ws") + "://" + Base.Authority + Base.AbsolutePath); }
+        }
+
+        protected HttpWebRequest Request(string path, string method)
+        {
+            var r = (HttpWebRequest)WebRequest.Create(new Uri(Base, path));
+            r.Method = method;
+            r.CookieContainer = Cookies;
+            r.Timeout = 8000;
+            r.ReadWriteTimeout = 8000;
+            r.KeepAlive = true;
+            r.UserAgent = "PhoneCorner/1.0";
+            return r;
+        }
+
+        protected static string ReadBody(HttpWebResponse resp)
+        {
+            using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) return sr.ReadToEnd();
+        }
+
+        protected static int StatusOf(WebException ex)
+        {
+            var r = ex.Response as HttpWebResponse;
+            return r == null ? 0 : (int)r.StatusCode;
+        }
+
+        protected string Password
+        {
+            get { return Secrets.Unprotect(S.KvmPassword); }
+        }
+
+        protected static short Clamp16(int v) { return (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, v)); }
+        protected static sbyte Clamp8(int v) { return (sbyte)Math.Max(-127, Math.Min(127, v)); }
+
+        public static KvmProtocol Create(Settings s)
+        {
+            if (string.Equals(s.KvmType, "pikvm", StringComparison.OrdinalIgnoreCase)) return new PiKvmProtocol(s);
+            return new EspKvmProtocol(s);
+        }
+    }
+
+    // ====================================================================== ESPKVM
+    // Source: github.com/espkvm/espkvm — docs/API.md, kvm_proto.h, http_server.c.
+
+    internal sealed class EspKvmProtocol : KvmProtocol
+    {
+        const int AbsMax = 32767;
+
+        public EspKvmProtocol(Settings s) : base(s) { }
+
+        public override string Name { get { return "ESPKVM"; } }
+
+        public override void Login()
+        {
+            if (string.IsNullOrEmpty(S.KvmPassword)) return; // "Require login" may be off on the device
+            var r = Request("api/v1/auth/login", "POST");
+            r.ContentType = "application/json";
+            var body = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(new Dictionary<string, object>
+            {
+                { "user", string.IsNullOrEmpty(S.KvmUser) ? "admin" : S.KvmUser },
+                { "password", Password },
+            }));
+            using (var rs = r.GetRequestStream()) rs.Write(body, 0, body.Length);
+            try
+            {
+                using (var resp = (HttpWebResponse)r.GetResponse())
+                {
+                    string json = ReadBody(resp);
+                    if (json.Contains("\"mustChange\":true") || json.Contains("\"mustChange\": true"))
+                        throw new KvmException("ESPKVM still has its default password: change it in the ESPKVM web console first");
+                }
+            }
+            catch (WebException ex)
+            {
+                int code = StatusOf(ex);
+                if (code == 401 || code == 403) throw new KvmException("ESPKVM rejected the user/password");
+                if (code == 0) throw new KvmException("Cannot reach " + Base.Host + ": " + ex.Message);
+                throw;
+            }
+        }
+
+        public override HttpWebRequest StreamRequest()
+        {
+            var r = Request("stream", "GET");
+            r.Timeout = 10000;
+            r.ReadWriteTimeout = 10000;
+            return r;
+        }
+
+        public override Uri WsUri { get { return new Uri(WsBase, "ws"); } }
+
+        public override void ConfigureWs(ClientWebSocket ws)
+        {
+            ws.Options.Cookies = Cookies;
+        }
+
+        public override List<byte[]> OnConnect(bool relative)
+        {
+            return new List<byte[]> { new byte[] { 0x07 } }; // take control from any browser console
+        }
+
+        public override byte[] Ping() { return new byte[] { 0x06 }; }
+        public override bool IsPong(byte[] m, int len) { return len >= 1 && m[0] == 0x82; }
+
+        public override byte[] Abs(int buttons, double nx, double ny)
+        {
+            return AbsMsg(buttons, nx, ny, 0);
+        }
+
+        static byte[] AbsMsg(int buttons, double nx, double ny, int wheel)
+        {
+            int x = (int)Math.Round(Math.Max(0, Math.Min(1, nx)) * AbsMax);
+            int y = (int)Math.Round(Math.Max(0, Math.Min(1, ny)) * AbsMax);
+            return new byte[] { 0x01, (byte)buttons, (byte)x, (byte)(x >> 8), (byte)y, (byte)(y >> 8), (byte)Clamp8(wheel), 0 };
+        }
+
+        static byte[] RelMsg(int buttons, int dx, int dy, int wheel)
+        {
+            short x = Clamp16(dx), y = Clamp16(dy);
+            return new byte[] { 0x02, (byte)buttons, (byte)x, (byte)(x >> 8), (byte)y, (byte)(y >> 8), (byte)Clamp8(wheel), 0 };
+        }
+
+        public override List<byte[]> Buttons(int oldB, int newB, double nx, double ny, bool relative)
+        {
+            // Every pointer report carries the full button state.
+            return new List<byte[]> { relative ? RelMsg(newB, 0, 0, 0) : AbsMsg(newB, nx, ny, 0) };
+        }
+
+        public override List<byte[]> Rel(int buttons, int dx, int dy)
+        {
+            return new List<byte[]> { RelMsg(buttons, dx, dy, 0) };
+        }
+
+        public override byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative)
+        {
+            return relative ? RelMsg(buttons, 0, 0, steps) : AbsMsg(buttons, nx, ny, steps);
+        }
+
+        public override string OnMessage(byte[] m, int len)
+        {
+            if (len >= 2 && m[0] == 0x83)
+            {
+                switch (m[1])
+                {
+                    case 0: return "another console has control";
+                    case 3: return "view-only session (no input)";
+                }
+            }
+            return null;
+        }
+
+        public override string PollDeviceStats()
+        {
+            try
+            {
+                var r = Request("api/v1/video/status", "GET");
+                r.Timeout = 3000;
+                using (var resp = (HttpWebResponse)r.GetResponse())
+                {
+                    var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadBody(resp));
+                    var sb = new StringBuilder();
+                    object lag;
+                    if (d.TryGetValue("lagMs", out lag) && lag is Dictionary<string, object>)
+                    {
+                        object total;
+                        if (((Dictionary<string, object>)lag).TryGetValue("total", out total)) sb.Append("dev lag " + total + " ms");
+                    }
+                    object fps;
+                    if (d.TryGetValue("fps", out fps)) sb.Append((sb.Length > 0 ? " · " : "") + "dev " + fps + " fps");
+                    return sb.Length > 0 ? sb.ToString() : null;
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+    }
+
+    // ====================================================================== PiKVM
+    // Source: github.com/pikvm/kvmd — kvmd/apps/kvmd/api/{auth,hid}.py, web/share/js/kvm/{session,mouse,stream_mjpeg}.js.
+
+    internal sealed class PiKvmProtocol : KvmProtocol
+    {
+        public PiKvmProtocol(Settings s) : base(s) { }
+
+        public override string Name { get { return "PiKVM"; } }
+
+        void Auth(HttpWebRequest r)
+        {
+            r.Headers["X-KVMD-User"] = string.IsNullOrEmpty(S.KvmUser) ? "admin" : S.KvmUser;
+            r.Headers["X-KVMD-Passwd"] = Password;
+        }
+
+        public override void Login()
+        {
+            var r = Request("api/auth/check", "GET");
+            Auth(r);
+            try
+            {
+                using ((HttpWebResponse)r.GetResponse()) { }
+            }
+            catch (WebException ex)
+            {
+                int code = StatusOf(ex);
+                if (code == 401 || code == 403) throw new KvmException("PiKVM rejected the user/password");
+                if (code == 0) throw new KvmException("Cannot reach " + Base.Host + ": " + ex.Message);
+                throw;
+            }
+        }
+
+        public override HttpWebRequest StreamRequest()
+        {
+            var r = Request("streamer/stream?key=phonecorner" + Environment.TickCount, "GET");
+            Auth(r);
+            r.Timeout = 10000;
+            r.ReadWriteTimeout = 10000;
+            return r;
+        }
+
+        public override Uri WsUri { get { return new Uri(WsBase, "api/ws?stream=0"); } }
+
+        public override void ConfigureWs(ClientWebSocket ws)
+        {
+            ws.Options.SetRequestHeader("X-KVMD-User", string.IsNullOrEmpty(S.KvmUser) ? "admin" : S.KvmUser);
+            ws.Options.SetRequestHeader("X-KVMD-Passwd", Password);
+        }
+
+        public override List<byte[]> OnConnect(bool relative)
+        {
+            return new List<byte[]>();
+        }
+
+        public override byte[] Ping() { return new byte[] { 0x00 }; }
+        public override bool IsPong(byte[] m, int len) { return len == 1 && m[0] == 0xFF; }
+
+        public override byte[] Abs(int buttons, double nx, double ny)
+        {
+            // kvmd's wire range is -32768..32767 (it remaps to the HID's 0..32767).
+            int x = (int)Math.Round(-32768 + Math.Max(0, Math.Min(1, nx)) * 65535);
+            int y = (int)Math.Round(-32768 + Math.Max(0, Math.Min(1, ny)) * 65535);
+            return new byte[] { 0x03, (byte)(x >> 8), (byte)x, (byte)(y >> 8), (byte)y };
+        }
+
+        public override List<byte[]> Buttons(int oldB, int newB, double nx, double ny, bool relative)
+        {
+            var list = new List<byte[]>();
+            string[] names = { "left", "right", "middle" };
+            for (int i = 0; i < 3; i++)
+            {
+                int bit = 1 << i;
+                if ((oldB & bit) == (newB & bit)) continue;
+                var name = Encoding.ASCII.GetBytes(names[i]);
+                var msg = new byte[2 + name.Length];
+                msg[0] = 0x02;
+                msg[1] = (byte)((newB & bit) != 0 ? 1 : 0);
+                Buffer.BlockCopy(name, 0, msg, 2, name.Length);
+                list.Add(msg);
+            }
+            return list;
+        }
+
+        public override List<byte[]> Rel(int buttons, int dx, int dy)
+        {
+            // [0x04, squash, (dx i8, dy i8)...]
+            var pairs = new List<byte>();
+            while (dx != 0 || dy != 0)
+            {
+                int sx = Math.Max(-127, Math.Min(127, dx)), sy = Math.Max(-127, Math.Min(127, dy));
+                pairs.Add((byte)(sbyte)sx);
+                pairs.Add((byte)(sbyte)sy);
+                dx -= sx; dy -= sy;
+            }
+            var msg = new byte[2 + pairs.Count];
+            msg[0] = 0x04;
+            pairs.CopyTo(msg, 2);
+            return new List<byte[]> { msg };
+        }
+
+        public override byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative)
+        {
+            return new byte[] { 0x05, 0x00, 0x00, (byte)Clamp8(steps) };
+        }
+    }
+
+    // ====================================================================== secrets / TLS
+
+    internal static class Secrets
+    {
+        const string Prefix = "dpapi:";
+
+        /// <summary>Encrypts a plain-text password for the current Windows user (no-op if already encrypted).</summary>
+        public static string Protect(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.StartsWith(Prefix)) return value;
+            var enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser);
+            return Prefix + Convert.ToBase64String(enc);
+        }
+
+        public static string Unprotect(string value)
+        {
+            if (string.IsNullOrEmpty(value) || !value.StartsWith(Prefix)) return value ?? "";
+            try
+            {
+                var dec = ProtectedData.Unprotect(Convert.FromBase64String(value.Substring(Prefix.Length)), null, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(dec);
+            }
+            catch (Exception)
+            {
+                throw new KvmException("Saved KVM password can't be decrypted on this account: retype it in settings");
+            }
+        }
+    }
+
+    internal static class KvmTls
+    {
+        static Settings _s;
+
+        /// <summary>
+        /// KVMs use self-signed certificates. Trust the first certificate seen for the configured host
+        /// and pin it (KvmCertThumbprint); a different one later is refused.
+        /// </summary>
+        public static void Install(Settings s)
+        {
+            _s = s;
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            ServicePointManager.DefaultConnectionLimit = 16; // video stream + websocket + status polling
+            ServicePointManager.Expect100Continue = false;
+            ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) =>
+            {
+                if (errors == System.Net.Security.SslPolicyErrors.None) return true;
+                if (cert == null || _s == null) return false;
+                string thumb = cert.GetCertHashString();
+                if (string.IsNullOrEmpty(_s.KvmCertThumbprint))
+                {
+                    _s.KvmCertThumbprint = thumb;
+                    _s.Save();
+                    Log.Write("kvm: pinned certificate " + thumb + " (" + cert.Subject + ")");
+                    return true;
+                }
+                if (string.Equals(thumb, _s.KvmCertThumbprint, StringComparison.OrdinalIgnoreCase)) return true;
+                Log.Write("kvm: certificate " + thumb + " does not match pinned " + _s.KvmCertThumbprint);
+                return false;
+            };
+        }
+    }
+}

@@ -18,6 +18,13 @@ namespace PhoneCorner
         void Reconnect();
         /// <summary>Settings that affect placement changed; re-dock now.</summary>
         void Relayout();
+
+        /// <summary>Screen rectangle of the phone window, or Empty when there is none / it is hidden.</summary>
+        Rectangle CurrentRect { get; }
+        bool IsHidden { get; }
+        /// <summary>While true the mode stops snapping its window back to the corner.</summary>
+        void SetDragging(bool dragging);
+        void MoveTo(Point topLeft);
     }
 
     /// <summary>
@@ -133,7 +140,7 @@ namespace PhoneCorner
             if (a > 0) _aspect = a;
             _transport = dev.IsNetwork ? "Wi-Fi" : "USB";
 
-            Rectangle r = Dock.Compute(_s, _aspect);
+            Rectangle r = Placement.Compute(_s, _aspect);
             var args = new System.Collections.Generic.List<string>
             {
                 "-s", Quote(dev.Serial),
@@ -147,7 +154,17 @@ namespace PhoneCorner
             };
             if (!_s.Audio) args.Add("--no-audio");
             if (_s.TurnScreenOff) args.Add("--turn-screen-off");
-            if (_s.MaxSize > 0) args.Add("--max-size=" + _s.MaxSize);
+            if (_s.MaxSize < 0)
+            {
+                // Phone encodes at the window's size: 1:1 pixels, nothing for the PC to shrink.
+                args.Add("--max-size=" + Math.Max(r.Width, r.Height));
+            }
+            else
+            {
+                if (_s.MaxSize > 0) args.Add("--max-size=" + _s.MaxSize);
+                // Direct3D shrinks without mipmaps (jagged text); OpenGL builds mipmaps.
+                args.Add("--render-driver=opengl");
+            }
             if (_s.MaxFps > 0) args.Add("--max-fps=" + _s.MaxFps);
             if (!string.IsNullOrEmpty(_s.VideoBitRate)) args.Add("--video-bit-rate=" + _s.VideoBitRate);
             if (!string.IsNullOrEmpty(_s.ExtraScrcpyArgs)) args.Add(_s.ExtraScrcpyArgs);
@@ -167,6 +184,7 @@ namespace PhoneCorner
             p.OutputDataReceived += OnScrcpyOutput;
             p.ErrorDataReceived += OnScrcpyOutput;
             p.Start();
+            KillWithUs.Add(p);
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
             lock (_gate) _proc = p;
@@ -306,11 +324,11 @@ namespace PhoneCorner
                 _hwnd = FindWindowFor(pid);
                 if (_hwnd == IntPtr.Zero || !Native.IsWindowVisible(_hwnd)) { _hwnd = IntPtr.Zero; return; }
                 _shapedSize = Size.Empty;
-                if (_s.HideFromTaskbar) Dock.MakeToolWindow(_hwnd);
+                if (_s.HideFromTaskbar) Placement.MakeToolWindow(_hwnd);
                 if (_hidden) Native.ShowWindow(_hwnd, Native.SW_HIDE);
                 Log.Write("adb: docking scrcpy window 0x" + _hwnd.ToString("X"));
             }
-            if (_hidden) return;
+            if (_hidden || _dragging) return;
 
             Native.RECT r;
             if (!Native.GetWindowRect(_hwnd, out r) || r.Width <= 0 || r.Height <= 0) return;
@@ -320,7 +338,7 @@ namespace PhoneCorner
             bool contentLandscape = _aspect > 1.0;
             if (windowLandscape != contentLandscape && Math.Abs(r.Width - r.Height) > 8) _aspect = 1.0 / _aspect;
 
-            Rectangle t = Dock.Compute(_s, _aspect);
+            Rectangle t = Placement.Compute(_s, _aspect);
             bool sizeOff = Math.Abs(r.Width - t.Width) > 1 || Math.Abs(r.Height - t.Height) > 1;
             if (sizeOff || r.Left != t.X || r.Top != t.Y)
             {
@@ -328,7 +346,7 @@ namespace PhoneCorner
             }
             if (t.Size != _shapedSize)
             {
-                Dock.Shape(_hwnd, _s, t.Size);
+                Placement.Shape(_hwnd, _s, t.Size);
                 _shapedSize = t.Size;
             }
         }
@@ -352,6 +370,31 @@ namespace PhoneCorner
         {
             _shapedSize = Size.Empty;
             DockTick();
+        }
+
+        bool _dragging;
+
+        public bool IsHidden { get { return _hidden; } }
+
+        public Rectangle CurrentRect
+        {
+            get
+            {
+                Native.RECT r;
+                if (_hidden || _hwnd == IntPtr.Zero || !Native.IsWindow(_hwnd) || !Native.GetWindowRect(_hwnd, out r)) return Rectangle.Empty;
+                return new Rectangle(r.Left, r.Top, r.Width, r.Height);
+            }
+        }
+
+        public void SetDragging(bool dragging)
+        {
+            _dragging = dragging;
+        }
+
+        public void MoveTo(Point p)
+        {
+            if (_hwnd == IntPtr.Zero || !Native.IsWindow(_hwnd)) return;
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, p.X, p.Y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
 
         public void Reconnect()
