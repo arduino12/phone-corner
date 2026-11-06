@@ -204,7 +204,10 @@ namespace PhoneCorner
             double u, v, nx, ny;
             Norm(p, out u, out v);
             var ss = Session;
-            if (ss != null) ss.MapToDevice(u, v, out nx, out ny); else { nx = u; ny = v; }
+            // Android binds the USB touchscreen to the HDMI display it mirrors to, so touches are
+            // in frame coordinates ("KvmTouchSpace": "phone" for a target that maps it to its own screen).
+            bool frame = !string.Equals(_s.KvmTouchSpace, "phone", StringComparison.OrdinalIgnoreCase);
+            if (ss != null) ss.MapToDevice(u, v, frame, out nx, out ny); else { nx = u; ny = v; }
             c.X = nx; c.Y = ny;
         }
 

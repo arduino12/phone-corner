@@ -514,8 +514,18 @@ namespace PhoneCorner
         /// <summary>Maps a point in the window (0..1 of the phone picture) to the KVM's absolute range (0..1).</summary>
         public void MapToDevice(double u, double v, out double nx, out double ny)
         {
+            MapToDevice(u, v, string.Equals(_s.KvmInputSpace, "frame", StringComparison.OrdinalIgnoreCase), out nx, out ny);
+        }
+
+        /// <summary>
+        /// <paramref name="frame"/>: the target ties the pointer to the HDMI display, so 0..1 spans
+        /// the whole captured frame (black bars included) rather than just the phone picture.
+        /// That is what Android does with a USB touchscreen while it mirrors to HDMI.
+        /// </summary>
+        public void MapToDevice(double u, double v, bool frame, out double nx, out double ny)
+        {
             nx = u; ny = v;
-            if (!string.Equals(_s.KvmInputSpace, "frame", StringComparison.OrdinalIgnoreCase)) return;
+            if (!frame) return;
             lock (_geo)
             {
                 if (_crop.IsEmpty || _src.IsEmpty) return;

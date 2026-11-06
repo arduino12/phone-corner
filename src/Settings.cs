@@ -89,6 +89,11 @@ namespace PhoneCorner
         /// usual case in screen-mirroring) or "frame" (the whole HDMI picture, e.g. Samsung DeX).
         /// </summary>
         public string KvmInputSpace { get; set; }
+        /// <summary>
+        /// Touchscreen mode: "frame" (default) = touch coordinates span the whole HDMI picture,
+        /// because Android ties a USB touchscreen to the display it mirrors to; "phone" = just the phone.
+        /// </summary>
+        public string KvmTouchSpace { get; set; }
         /// <summary>Relative (trackpad) mode: cursor counts per window pixel.</summary>
         public double KvmRelativeGain { get; set; }
         /// <summary>Play what the phone sends to the KVM's USB headset (needs the KVM audio firmware).</summary>
@@ -134,6 +139,7 @@ namespace PhoneCorner
             ShowStats = true;
             KvmPhoneAspect = 1080.0 / 2340.0;
             KvmInputSpace = "phone";
+            KvmTouchSpace = "frame";
             KvmRelativeGain = 3.0;
             KvmCertThumbprint = "";
             KvmAudioOut = true;
