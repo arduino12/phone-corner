@@ -60,6 +60,9 @@ namespace PhoneCorner
         /// </summary>
         public virtual byte[] Touch(IList<TouchContact> contacts) { return null; }
 
+        /// <summary>Messages for one physical key press/release; <paramref name="st"/> already includes it.</summary>
+        public abstract List<byte[]> Key(Keyboard.Key k, bool down, KeyboardState st);
+
         /// <summary>WebSocket of the KVM's USB audio (UAC2 headset) bridge, or null when there is none.</summary>
         public virtual Uri AudioUri { get { return null; } }
 
@@ -208,6 +211,16 @@ namespace PhoneCorner
         public override byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative)
         {
             return relative ? RelMsg(buttons, 0, 0, steps) : AbsMsg(buttons, nx, ny, steps);
+        }
+
+        /// <summary>Boot-keyboard report: 0x03, modifiers, 6 keys.</summary>
+        public override List<byte[]> Key(Keyboard.Key k, bool down, KeyboardState st)
+        {
+            var msg = new byte[8];
+            msg[0] = 0x03;
+            msg[1] = st.Modifiers;
+            Buffer.BlockCopy(st.Keys6(), 0, msg, 2, 6);
+            return new List<byte[]> { msg };
         }
 
         /// <summary>
@@ -378,6 +391,17 @@ namespace PhoneCorner
         public override byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative)
         {
             return new byte[] { 0x05, 0x00, 0x00, (byte)Clamp8(steps) };
+        }
+
+        /// <summary>kvmd key event: 0x01, flags (bit0 = pressed), KeyboardEvent.code in ASCII.</summary>
+        public override List<byte[]> Key(Keyboard.Key k, bool down, KeyboardState st)
+        {
+            var name = Encoding.ASCII.GetBytes(k.Code);
+            var msg = new byte[2 + name.Length];
+            msg[0] = 0x01;
+            msg[1] = (byte)(down ? 1 : 0);
+            Buffer.BlockCopy(name, 0, msg, 2, name.Length);
+            return new List<byte[]> { msg };
         }
     }
 

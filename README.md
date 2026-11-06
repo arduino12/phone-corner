@@ -121,6 +121,17 @@ KVM's USB port: Digitizer / Touch Screen, bound by Linux hid-multitouch, with `I
 - How it was flashed: an OTA trial (`POST /api/v1/system/update?trial=600`), which rolls back
   unless confirmed with `/update/keep`.
 
+**Keyboard in KVM mode:**
+
+- Touching or clicking the phone window gives it keyboard focus. A blue frame shows that typing
+  goes to the phone.
+- Keys go out as physical keys over the KVM's USB keyboard: ESPKVM uses a boot report on opcode
+  0x03; PiKVM gets per-key `KeyboardEvent.code`.
+- The phone applies its own layout, and Ctrl+Space switches Hebrew/English.
+- Verified on the S24 through the ESPKVM: A-K-U-O typed "שלום" in Chrome's search box, and after
+  Ctrl+Space, H-I typed "hi".
+- Keys are released when the window loses focus.
+
 **Touch with stock firmware (measured on an S24 with ESPKVM v0.76):**
 
 - **Android ignores the KVM's absolute pointer.** It only takes absolute X/Y from a device that

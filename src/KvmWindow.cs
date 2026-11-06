@@ -61,10 +61,76 @@ namespace PhoneCorner
         {
             get
             {
+                // Not WS_EX_NOACTIVATE: the window takes focus when touched, so typing goes to the phone.
                 var cp = base.CreateParams;
-                cp.ExStyle |= (int)(Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE);
+                cp.ExStyle |= (int)Native.WS_EX_TOOLWINDOW;
                 return cp;
             }
+        }
+
+        // ================================================================== keyboard
+
+        readonly KeyboardState _keys = new KeyboardState();
+
+        /// <summary>Every key goes to the phone, Tab and arrows included (no dialog navigation here).</summary>
+        public override bool PreProcessMessage(ref Message msg)
+        {
+            if (msg.Msg >= 0x100 && msg.Msg <= 0x109) return false;
+            return base.PreProcessMessage(ref msg);
+        }
+
+        protected override bool IsInputKey(Keys keyData) { return true; }
+
+        bool OnKey(ref Message m)
+        {
+            bool down = m.Msg == 0x100 || m.Msg == 0x104;           // WM_KEYDOWN / WM_SYSKEYDOWN
+            long lp = m.LParam.ToInt64();
+            if (down && ((lp >> 30) & 1) != 0) return true;          // auto-repeat: the phone repeats a held key itself
+            var k = Keyboard.FromLParam(lp);
+            var ss = Session;
+            if (k == null || ss == null) return true;
+            if (_keys.Apply(k, down))
+            {
+                if (down) _pressed.Add(k); else _pressed.Remove(k);
+                ss.Send(ss.Protocol.Key(k, down, _keys));
+            }
+            return true;
+        }
+
+        readonly System.Collections.Generic.List<Keyboard.Key> _pressed = new System.Collections.Generic.List<Keyboard.Key>();
+
+        /// <summary>Focus left the phone window: lift every key so nothing sticks on the phone.</summary>
+        void ReleaseKeys()
+        {
+            var ss = Session;
+            foreach (var k in _pressed.ToArray())
+            {
+                _keys.Apply(k, false);
+                if (ss != null) ss.Send(ss.Protocol.Key(k, false, _keys));
+            }
+            _pressed.Clear();
+            _keys.Clear();
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            ReleaseKeys();
+            Invalidate();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            ReleaseKeys();
+            Invalidate();
+        }
+
+        void TakeKeyboard()
+        {
+            if (!ContainsFocus) Activate();
         }
 
         public string StatusText
@@ -118,6 +184,16 @@ namespace PhoneCorner
                 TextRenderer.DrawText(g, _statusText, _msgFont, r, Color.FromArgb(200, 210, 220),
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             }
+            if (ContainsFocus)
+            {
+                // Typing goes to the phone while this frame is shown.
+                int r = PhoneCorner.Placement.RadiusFor(_s, ClientSize);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var pen = new Pen(Color.FromArgb(220, 64, 156, 255), 3f))
+                using (var path = TrayApp.RoundRect(new RectangleF(1.5f, 1.5f, ClientSize.Width - 3f, ClientSize.Height - 3f), Math.Max(1, r - 1)))
+                    g.DrawPath(pen, path);
+                g.SmoothingMode = SmoothingMode.None;
+            }
             var session = Session;
             if (_s.ShowStats && session != null)
             {
@@ -136,8 +212,16 @@ namespace PhoneCorner
         {
             switch (m.Msg)
             {
-                case WM_MOUSEACTIVATE:
-                    m.Result = (IntPtr)MA_NOACTIVATE;
+                case 0x100: // WM_KEYDOWN
+                case 0x101: // WM_KEYUP
+                case 0x104: // WM_SYSKEYDOWN (Alt combinations)
+                case 0x105: // WM_SYSKEYUP
+                    OnKey(ref m);
+                    m.Result = IntPtr.Zero;
+                    return;
+                case 0x102: // WM_CHAR: the phone makes its own characters
+                case 0x106: // WM_SYSCHAR: no beep, no system menu
+                    m.Result = IntPtr.Zero;
                     return;
                 case WM_TABLET_QUERYSYSTEMGESTURESTATUS:
                     // No press-and-hold right-click, no tap feedback, no flicks.
@@ -213,6 +297,7 @@ namespace PhoneCorner
 
         void FingerDown(int pointerId, Point p)
         {
+            TakeKeyboard();
             if (_fingers.ContainsKey(pointerId) || _fingers.Count >= 5) return;
             int id = 0;
             while (true)
@@ -334,6 +419,7 @@ namespace PhoneCorner
 
         void TouchDown(Point p)
         {
+            TakeKeyboard();
             _touchActive = true;
             if (Seek)
             {
@@ -418,6 +504,7 @@ namespace PhoneCorner
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            TakeKeyboard();
             if (TouchScreen)
             {
                 // Left button = one finger; right button stays a mouse click (Android: Back).
