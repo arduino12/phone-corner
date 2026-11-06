@@ -448,6 +448,8 @@ namespace PhoneCorner
         {
             var ct = _cts.Token;
             if (_p.AudioUri == null) return;
+            int backoff = 3000;
+            string lastError = null;
             while (!ct.IsCancellationRequested)
             {
                 if (WaitHandle.WaitAny(new[] { _loggedIn, ct.WaitHandle }) != 0) break;
@@ -457,26 +459,37 @@ namespace PhoneCorner
                 try
                 {
                     ch.Run(ct);
+                    backoff = 3000;
+                    lastError = null;
                 }
                 catch (Exception ex)
                 {
                     if (ct.IsCancellationRequested) break;
-                    string msg = (ex is AggregateException ? ex.GetBaseException() : ex).Message;
-                    if (msg.Contains("404") || msg.Contains("Not Found"))
+                    // The HTTP status of a refused upgrade hides a few InnerExceptions down.
+                    int status = 0;
+                    for (Exception e = ex; e != null; e = e.InnerException)
+                    {
+                        var we = e as WebException;
+                        if (we != null && we.Response is HttpWebResponse) { status = (int)((HttpWebResponse)we.Response).StatusCode; break; }
+                        var ae = e as AggregateException;
+                        if (ae != null && ae.InnerExceptions.Count > 0 && ae.InnerExceptions[0] != e.InnerException) { e = ae.InnerExceptions[0]; }
+                    }
+                    if (status == 404)
                     {
                         Log.Write("audio: this KVM firmware has no USB audio (/uac)");
-                        _audioCh = null;
-                        ch.Dispose();
                         return;
                     }
-                    Log.Write("audio: " + msg);
+                    string msg = ex.GetBaseException().Message + (status != 0 ? " (HTTP " + status + ")" : "");
+                    if (msg != lastError) Log.Write("audio: " + msg); // don't repeat the same failure
+                    lastError = msg;
+                    backoff = Math.Min(backoff * 2, 60000);
                 }
                 finally
                 {
                     _audioCh = null;
                     ch.Dispose();
                 }
-                ct.WaitHandle.WaitOne(3000);
+                ct.WaitHandle.WaitOne(backoff);
             }
         }
 

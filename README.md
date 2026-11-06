@@ -108,7 +108,20 @@ How it works:
   other than the S24.
 - The ESP32-P4's camera interface limits ESPKVM to small HDMI modes, so give it a 1024×768 EDID.
 
-**Touch (measured on an S24 with ESPKVM v0.76):**
+**Touch with the patched ESPKVM firmware (recommended):**
+
+The `phone-touch-mic` branch of [espkvm](../espkvm) adds a real 5-finger HID touchscreen to the
+KVM's USB port: Digitizer / Touch Screen, bound by Linux hid-multitouch, with `INPUT_PROP_DIRECT`.
+
+- **Pointer: real touchscreen** sends every finger as a full frame on `/ws` opcode `0x0A`:
+  `n`, then `n` × {id, flags (bit0 = touching), x u16, y u16} in 0..32767.
+- The phone gets real taps, drags and pinch, with no cursor.
+- Verified on the S24: a tap at (0.50, 0.26) of the window arrived as
+  `ABS_MT_POSITION` (0x402E, 0x2160) = (0.501, 0.261).
+- How it was flashed: an OTA trial (`POST /api/v1/system/update?trial=600`), which rolls back
+  unless confirmed with `/update/keep`.
+
+**Touch with stock firmware (measured on an S24 with ESPKVM v0.76):**
 
 - **Android ignores the KVM's absolute pointer.** It only takes absolute X/Y from a device that
   reports touch contact, and a USB "absolute mouse" doesn't. ESPKVM's absolute pointer (event10)
