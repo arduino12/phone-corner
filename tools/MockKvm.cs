@@ -20,6 +20,7 @@ using System.Threading.Tasks;
 static class MockKvm
 {
     static volatile int _x = -1, _y = -1, _buttons;
+    static readonly System.Collections.Generic.Dictionary<int, Point> Touches = new System.Collections.Generic.Dictionary<int, Point>();
     static int _moves;
     static readonly object LogLock = new object();
     static bool _landscape;
@@ -111,6 +112,13 @@ static class MockKvm
                             g.DrawLine(pen, ph.X, ph.Y + ph.Height * i / 10, ph.Right, ph.Y + ph.Height * i / 10);
                         }
                     g.DrawString("MOCK " + n, font, Brushes.White, ph.X + 20, ph.Y + 40);
+                    lock (Touches)
+                        foreach (var kv in Touches)
+                        {
+                            float fx = ph.X + kv.Value.X / 32767f * ph.Width, fy = ph.Y + kv.Value.Y / 32767f * ph.Height;
+                            g.FillEllipse(Brushes.Lime, fx - 22, fy - 22, 44, 44);
+                            g.DrawString(kv.Key.ToString(), font, Brushes.Black, fx - 12, fy - 24);
+                        }
                     if (_x >= 0)
                     {
                         // ESPKVM absolute range 0..32767 covers the phone's own screen.
@@ -171,6 +179,26 @@ static class MockKvm
                 case 0x02:
                     Log(string.Format("  ws: rel buttons={0} dx={1} dy={2} wheel={3}", buf[1], (short)(buf[2] | buf[3] << 8), (short)(buf[4] | buf[5] << 8), (sbyte)buf[6]));
                     break;
+                case 0x0A:
+                    {
+                        // touch frame: n x { id, flags, x u16, y u16 }
+                        int cnt = buf[1];
+                        var sb = new StringBuilder("  ws: touch n=" + cnt);
+                        lock (Touches)
+                        {
+                            for (int c = 0; c < cnt && 2 + 6 * c + 5 < n; c++)
+                            {
+                                int o = 2 + 6 * c, id = buf[o];
+                                bool down = (buf[o + 1] & 1) != 0;
+                                int tx = buf[o + 2] | buf[o + 3] << 8, ty = buf[o + 4] | buf[o + 5] << 8;
+                                if (down) Touches[id] = new Point(tx, ty); else Touches.Remove(id);
+                                sb.AppendFormat(" [{0} {1} {2:0.000},{3:0.000}]", id, down ? "down" : "up", tx / 32767.0, ty / 32767.0);
+                            }
+                            if (cnt == 0) Touches.Clear();
+                        }
+                        if (++_moves % 10 == 1 || sb.ToString().Contains("up") || cnt == 0) Log(sb.ToString());
+                        break;
+                    }
                 default:
                     Log("  ws: opcode 0x" + buf[0].ToString("X2") + " len " + n);
                     break;

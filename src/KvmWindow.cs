@@ -149,7 +149,17 @@ namespace PhoneCorner
                     {
                         long wp = m.WParam.ToInt64(), lp = m.LParam.ToInt64();
                         uint flags = (uint)((wp >> 16) & 0xFFFF);
-                        if ((flags & POINTER_FLAG_PRIMARY) != 0)
+                        if (TouchScreen)
+                        {
+                            // Real multi-touch: every finger, by its Windows pointer id.
+                            int id = (int)(wp & 0xFFFF);
+                            var pt = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                            bool canceled = (flags & 0x8000) != 0; // POINTER_FLAG_CANCELED (in the message flags' high bits)
+                            if (m.Msg == WM_POINTERDOWN) FingerDown(id, pt);
+                            else if (m.Msg == WM_POINTERUP || canceled) FingerUp(id, pt);
+                            else if ((flags & POINTER_FLAG_INCONTACT) != 0) FingerMove(id, pt);
+                        }
+                        else if ((flags & POINTER_FLAG_PRIMARY) != 0)
                         {
                             var pt = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
                             if (m.Msg == WM_POINTERDOWN) TouchDown(pt);
@@ -165,8 +175,72 @@ namespace PhoneCorner
 
         /// <summary>Trackpad mode: finger drags move the cursor, tap = click.</summary>
         bool Relative { get { return _s.KvmPointer == "relative"; } }
-        /// <summary>Tap-where-you-touch through the relative mouse (what Android actually accepts).</summary>
-        bool Seek { get { return _s.KvmPointer != "relative" && _s.KvmPointer != "absolute"; } }
+        /// <summary>Real HID touchscreen on the target (needs the phone-touch-mic ESPKVM firmware).</summary>
+        bool TouchScreen { get { return _s.KvmPointer == "touchscreen"; } }
+        /// <summary>Tap-where-you-touch through the relative mouse (what Android accepts from stock KVMs).</summary>
+        bool Seek { get { return _s.KvmPointer != "relative" && _s.KvmPointer != "absolute" && !TouchScreen; } }
+
+        // ---- touchscreen mode: up to 5 fingers, sent as full frames ----
+
+        readonly System.Collections.Generic.Dictionary<int, TouchContact> _fingers =
+            new System.Collections.Generic.Dictionary<int, TouchContact>();
+
+        void SendFingers(bool keyFrame)
+        {
+            var ss = Session;
+            if (ss == null) return;
+            var list = new System.Collections.Generic.List<TouchContact>(_fingers.Values);
+            list.Sort((a, b) => a.Id.CompareTo(b.Id));
+            var msg = ss.Protocol.Touch(list);
+            if (msg != null) ss.Send(msg, !keyFrame); // a move-only frame may replace the previous one
+            // Lifted fingers are reported once, then forgotten.
+            var gone = new System.Collections.Generic.List<int>();
+            foreach (var kv in _fingers) if (!kv.Value.Down) gone.Add(kv.Key);
+            foreach (int k in gone) _fingers.Remove(k);
+        }
+
+        void PlaceFinger(TouchContact c, Point p)
+        {
+            double u, v, nx, ny;
+            Norm(p, out u, out v);
+            var ss = Session;
+            if (ss != null) ss.MapToDevice(u, v, out nx, out ny); else { nx = u; ny = v; }
+            c.X = nx; c.Y = ny;
+        }
+
+        void FingerDown(int pointerId, Point p)
+        {
+            if (_fingers.ContainsKey(pointerId) || _fingers.Count >= 5) return;
+            int id = 0;
+            while (true)
+            {
+                bool used = false;
+                foreach (var c in _fingers.Values) if (c.Id == id) { used = true; break; }
+                if (!used) break;
+                id++;
+            }
+            var f = new TouchContact { Id = id, Down = true };
+            PlaceFinger(f, p);
+            _fingers[pointerId] = f;
+            SendFingers(true);
+        }
+
+        void FingerMove(int pointerId, Point p)
+        {
+            TouchContact f;
+            if (!_fingers.TryGetValue(pointerId, out f)) return;
+            PlaceFinger(f, p);
+            SendFingers(false);
+        }
+
+        void FingerUp(int pointerId, Point p)
+        {
+            TouchContact f;
+            if (!_fingers.TryGetValue(pointerId, out f)) return;
+            PlaceFinger(f, p);
+            f.Down = false;
+            SendFingers(true);
+        }
         /// <summary>Button reports go to the relative-mouse interface.</summary>
         bool UsesRelDevice { get { return _s.KvmPointer != "absolute"; } }
 
@@ -202,7 +276,8 @@ namespace PhoneCorner
             if (rehome || !_estValid)
             {
                 ss.Send(ss.Protocol.Rel(_buttons, -32767, -32767));
-                ss.Delay(20);
+                // Let Android's velocity estimate settle so the jump is not accelerated.
+                ss.Delay(45);
                 _estX = _estY = 0;
                 _estValid = true;
             }
@@ -340,6 +415,13 @@ namespace PhoneCorner
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            if (TouchScreen)
+            {
+                // Left button = one finger; right button stays a mouse click (Android: Back).
+                if (e.Button == MouseButtons.Left) FingerDown(-1, e.Location);
+                else SetButtons(_buttons | Bit(e.Button));
+                return;
+            }
             if (Seek) SeekTo(e.Location, _buttons == 0); // re-anchor on the first button
             else if (Relative) _relLast = e.Location;
             else SendAbsMove(e.Location);
@@ -349,13 +431,29 @@ namespace PhoneCorner
         protected override void OnMouseMove(MouseEventArgs e)
         {
             if (_touchActive) return;
-            if (Seek) SeekTo(e.Location, false);
+            if (TouchScreen)
+            {
+                if ((e.Button & MouseButtons.Left) != 0) FingerMove(-1, e.Location);
+                return;
+            }
+            if (Seek)
+            {
+                // Only while a button is down. Hover moves used to be sent too, and Android's
+                // pointer acceleration made the phone's cursor drift away from the Windows one.
+                if (_buttons != 0) SeekTo(e.Location, false);
+            }
             else if (Relative) SendRel(e.Location);
             else SendAbsMove(e.Location);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (TouchScreen && e.Button == MouseButtons.Left)
+            {
+                FingerUp(-1, e.Location);
+                return;
+            }
+            if (Seek && _buttons == Bit(e.Button)) SeekTo(e.Location, false);
             SetButtons(_buttons & ~Bit(e.Button));
         }
 

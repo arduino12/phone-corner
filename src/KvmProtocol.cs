@@ -9,6 +9,13 @@ using System.Web.Script.Serialization;
 
 namespace PhoneCorner
 {
+    internal sealed class TouchContact
+    {
+        public int Id;       // 0..4, stable while the finger is down
+        public bool Down;    // false once, on the frame where the finger lifts
+        public double X, Y;  // 0..1 of the target screen
+    }
+
     /// <summary>A failure the user can act on (wrong password, wrong codec, ...).</summary>
     internal sealed class KvmException : Exception
     {
@@ -47,6 +54,12 @@ namespace PhoneCorner
         public abstract List<byte[]> Buttons(int oldB, int newB, double nx, double ny, bool relative);
         public abstract List<byte[]> Rel(int buttons, int dx, int dy);
         public abstract byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative);
+        /// <summary>
+        /// A full frame of touch contacts for a HID touchscreen on the target, or null when this
+        /// KVM has none (stock firmware). Coordinates 0..1 of the target screen.
+        /// </summary>
+        public virtual byte[] Touch(IList<TouchContact> contacts) { return null; }
+
         /// <summary>Handle a non-pong message from the device; returns a status line or null.</summary>
         public virtual string OnMessage(byte[] m, int len) { return null; }
         /// <summary>Extra numbers from the device for the stats overlay, or null.</summary>
@@ -190,6 +203,30 @@ namespace PhoneCorner
         public override byte[] Wheel(int buttons, double nx, double ny, int steps, bool relative)
         {
             return relative ? RelMsg(buttons, 0, 0, steps) : AbsMsg(buttons, nx, ny, steps);
+        }
+
+        /// <summary>
+        /// Opcode 0x0A (Phone Corner firmware branch "phone-touch-mic"): 0x0A, n, then n x
+        /// { id u8, flags u8 (bit0 = touching), x u16 LE, y u16 LE } in 0..32767.
+        /// </summary>
+        public override byte[] Touch(IList<TouchContact> contacts)
+        {
+            int n = Math.Min(5, contacts.Count);
+            var msg = new byte[2 + 6 * n];
+            msg[0] = 0x0A;
+            msg[1] = (byte)n;
+            for (int i = 0; i < n; i++)
+            {
+                var c = contacts[i];
+                int x = (int)Math.Round(Math.Max(0, Math.Min(1, c.X)) * AbsMax);
+                int y = (int)Math.Round(Math.Max(0, Math.Min(1, c.Y)) * AbsMax);
+                int o = 2 + 6 * i;
+                msg[o] = (byte)c.Id;
+                msg[o + 1] = (byte)(c.Down ? 1 : 0);
+                msg[o + 2] = (byte)x; msg[o + 3] = (byte)(x >> 8);
+                msg[o + 4] = (byte)y; msg[o + 5] = (byte)(y >> 8);
+            }
+            return msg;
         }
 
         public override string OnMessage(byte[] m, int len)

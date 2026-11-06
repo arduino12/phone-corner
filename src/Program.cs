@@ -250,7 +250,8 @@ namespace PhoneCorner
             kvm.DropDownItems.Add(Radio("ESPKVM", _s.KvmType != "pikvm", () => ChangeAndSave(() => _s.KvmType = "espkvm", _s.Mode == "kvm")));
             kvm.DropDownItems.Add(Radio("PiKVM", _s.KvmType == "pikvm", () => ChangeAndSave(() => _s.KvmType = "pikvm", _s.Mode == "kvm")));
             kvm.DropDownItems.Add(new ToolStripSeparator());
-            kvm.DropDownItems.Add(Radio("Pointer: tap where you touch (Android)", _s.KvmPointer != "relative" && _s.KvmPointer != "absolute", () => ChangeAndSave(() => _s.KvmPointer = "touch", false)));
+            kvm.DropDownItems.Add(Radio("Pointer: real touchscreen, multi-touch (ESPKVM touch firmware)", _s.KvmPointer == "touchscreen", () => ChangeAndSave(() => _s.KvmPointer = "touchscreen", false)));
+            kvm.DropDownItems.Add(Radio("Pointer: tap where you touch via mouse (stock KVM firmware)", _s.KvmPointer == "touch", () => ChangeAndSave(() => _s.KvmPointer = "touch", false)));
             kvm.DropDownItems.Add(Radio("Pointer: absolute USB mouse (PC / DeX; Android ignores it)", _s.KvmPointer == "absolute", () => ChangeAndSave(() => _s.KvmPointer = "absolute", false)));
             kvm.DropDownItems.Add(Radio("Pointer: trackpad", _s.KvmPointer == "relative", () => ChangeAndSave(() => _s.KvmPointer = "relative", false)));
             kvm.DropDownItems.Add(new ToolStripSeparator());
