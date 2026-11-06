@@ -66,6 +66,12 @@ namespace PhoneCorner
         /// <summary>WebSocket of the KVM's USB audio (UAC2 headset) bridge, or null when there is none.</summary>
         public virtual Uri AudioUri { get { return null; } }
 
+        /// <summary>
+        /// Make the KVM present (or stop presenting) its USB headset to the target. Returns false when
+        /// the firmware has no such setting. Changing it re-attaches USB on the KVM.
+        /// </summary>
+        public virtual bool SyncUsbAudio(bool want) { return false; }
+
         /// <summary>Handle a non-pong message from the device; returns a status line or null.</summary>
         public virtual string OnMessage(byte[] m, int len) { return null; }
         /// <summary>Extra numbers from the device for the stats overlay, or null.</summary>
@@ -165,6 +171,33 @@ namespace PhoneCorner
         public override Uri WsUri { get { return new Uri(WsBase, "ws"); } }
 
         public override Uri AudioUri { get { return new Uri(WsBase, "uac"); } }
+
+        public override bool SyncUsbAudio(bool want)
+        {
+            try
+            {
+                Dictionary<string, object> cur;
+                var get = Request("api/v1/settings", "GET");
+                using (var resp = (HttpWebResponse)get.GetResponse())
+                    cur = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadBody(resp));
+                object v;
+                if (cur == null || !cur.TryGetValue("usb_audio", out v)) return false; // stock firmware
+                if (v is bool && (bool)v == want) return true;
+
+                var put = Request("api/v1/settings", "PUT");
+                put.ContentType = "application/json";
+                var body = Encoding.UTF8.GetBytes("{\"usb_audio\":" + (want ? "true" : "false") + "}");
+                using (var rs = put.GetRequestStream()) rs.Write(body, 0, body.Length);
+                using ((HttpWebResponse)put.GetResponse()) { }
+                Log.Write("kvm: USB headset " + (want ? "turned on" : "turned off") + " on the KVM");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("kvm: could not set usb_audio: " + ex.Message);
+                return false;
+            }
+        }
 
         public override void ConfigureWs(ClientWebSocket ws)
         {

@@ -57,10 +57,15 @@ namespace PhoneCorner
 
                 if (buf[0] == 0x10 && n > 1)
                 {
+                    for (int i = 1; i + 1 < n; i += 2) { short v = (short)(buf[i] | buf[i + 1] << 8); _rxSq += v * (double)v; _rxSamples++; }
+                    if (++FramesPlayed % 500 == 0)
+                    {
+                        Log.Write(string.Format("audio: phone -> laptop {0} frames, {1} bytes each, rms {2:0}", FramesPlayed, n - 1, Math.Sqrt(_rxSq / Math.Max(1, _rxSamples))));
+                        _rxSq = 0; _rxSamples = 0;
+                    }
                     if (!_s.KvmAudioOut) continue;
                     if (_out == null) _out = new WaveOut(48000, 2);
                     _out.Write(buf, 1, n - 1);
-                    FramesPlayed++;
                 }
                 else if (buf[0] == 0x12 && n >= 2)
                 {
@@ -68,19 +73,59 @@ namespace PhoneCorner
                     if (f != Flags) Log.Write("audio: phone " + ((f & 1) != 0 ? "playing" : "silent") + ", " + ((f & 2) != 0 ? "recording" : "not recording"));
                     Flags = f;
                     bool wantMic = (f & 2) != 0 && _s.KvmMic;
-                    if (wantMic && _in == null)
+                    if (wantMic && _in == null && _tone == null)
                     {
+                        if (_s.KvmMicTestTone) StartTone();
                         // The laptop microphone is opened only while the phone actually records.
-                        _in = new WaveIn(48000, 1, 480, OnMic);
+                        else _in = new WaveIn(48000, 1, 480, OnMic);
                     }
-                    else if (!wantMic && _in != null)
+                    else if (!wantMic)
                     {
-                        _in.Dispose();
-                        _in = null;
+                        if (_in != null) { _in.Dispose(); _in = null; }
+                        StopTone();
                     }
                     if ((f & 1) == 0 && _out != null) { _out.Dispose(); _out = null; }
                 }
             }
+        }
+
+        double _rxSq;
+        long _rxSamples;
+        Thread _tone;
+        volatile bool _toneStop;
+
+        /// <summary>Test aid ("KvmMicTestTone"): a 1 kHz tone instead of the microphone, 10 ms per message.</summary>
+        void StartTone()
+        {
+            _toneStop = false;
+            _tone = new Thread(() =>
+            {
+                Log.Write("audio: sending a 1 kHz test tone instead of the microphone");
+                var pcm = new byte[960];
+                double ph = 0;
+                var sw = Stopwatch.StartNew();
+                for (long n = 0; !_toneStop; n++)
+                {
+                    for (int i = 0; i < 480; i++)
+                    {
+                        short v = (short)(Math.Sin(ph) * 8000);
+                        ph += 2 * Math.PI * 1000 / 48000;
+                        pcm[2 * i] = (byte)v; pcm[2 * i + 1] = (byte)(v >> 8);
+                    }
+                    OnMic(pcm, pcm.Length);
+                    long due = (n + 1) * 10 - sw.ElapsedMilliseconds;
+                    if (due > 0) Thread.Sleep((int)due);
+                }
+            }) { IsBackground = true, Name = "mic-tone" };
+            _tone.Start();
+        }
+
+        void StopTone()
+        {
+            if (_tone == null) return;
+            _toneStop = true;
+            _tone.Join(500);
+            _tone = null;
         }
 
         void OnMic(byte[] pcm, int len)
@@ -99,6 +144,7 @@ namespace PhoneCorner
 
         public void Dispose()
         {
+            StopTone();
             if (_in != null) { _in.Dispose(); _in = null; }
             if (_out != null) { _out.Dispose(); _out = null; }
             try { _ws.Abort(); } catch (Exception) { }

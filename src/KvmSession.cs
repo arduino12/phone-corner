@@ -450,10 +450,19 @@ namespace PhoneCorner
             if (_p.AudioUri == null) return;
             int backoff = 3000;
             string lastError = null;
+            int synced = -1; // last usb_audio state we set on the KVM
             while (!ct.IsCancellationRequested)
             {
                 if (WaitHandle.WaitAny(new[] { _loggedIn, ct.WaitHandle }) != 0) break;
-                if (!_s.KvmAudioOut && !_s.KvmMic) { ct.WaitHandle.WaitOne(3000); continue; }
+                bool want = _s.KvmAudioOut || _s.KvmMic;
+                if (synced != (want ? 1 : 0))
+                {
+                    // Present a sound card to the phone only while sound is wanted, so the phone
+                    // keeps its own speaker otherwise.
+                    if (_p.SyncUsbAudio(want)) synced = want ? 1 : 0;
+                    else synced = want ? 1 : 0; // firmware without the setting: nothing to sync
+                }
+                if (!want) { ct.WaitHandle.WaitOne(3000); continue; }
                 var ch = new AudioChannel(_p, _s);
                 _audioCh = ch;
                 try

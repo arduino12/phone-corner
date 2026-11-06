@@ -100,6 +100,8 @@ namespace PhoneCorner
         public bool KvmAudioOut { get; set; }
         /// <summary>Let the phone use the laptop microphone through the KVM's USB headset; opened only while the phone records.</summary>
         public bool KvmMic { get; set; }
+        /// <summary>Test aid: send a 1 kHz tone to the phone instead of the laptop microphone.</summary>
+        public bool KvmMicTestTone { get; set; }
         /// <summary>SHA-1 of the KVM's self-signed certificate, pinned on first connect.</summary>
         public string KvmCertThumbprint { get; set; }
 
