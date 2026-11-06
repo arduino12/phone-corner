@@ -508,7 +508,8 @@ namespace PhoneCorner
             var a = _audioCh;
             if (a == null) return null;
             int f = a.Flags;
-            return "audio: phone " + ((f & 1) != 0 ? "playing" : "idle") + ((f & 2) != 0 ? " · mic on" : "");
+            return "audio: phone " + ((f & 1) != 0 ? "playing" : "idle") +
+                   ((f & 2) != 0 ? (a.MicSilent ? " · mic on, but the laptop mic is SILENT (muted?)" : " · mic on") : "");
         }
 
         void StatsLoop()

@@ -128,8 +128,18 @@ namespace PhoneCorner
             _tone = null;
         }
 
+        int _quietFrames;
+        public volatile bool MicSilent;
+
         void OnMic(byte[] pcm, int len)
         {
+            // A muted or blocked laptop microphone delivers digital silence; say so instead of
+            // leaving the phone's caller wondering.
+            int peak = 0;
+            for (int i = 0; i + 1 < len; i += 2) { int v = Math.Abs((short)(pcm[i] | pcm[i + 1] << 8)); if (v > peak) peak = v; }
+            if (peak < 16) { if (++_quietFrames == 300) { MicSilent = true; Log.Write("audio: the laptop microphone sends silence (muted, or the wrong input device?)"); } }
+            else { _quietFrames = 0; MicSilent = false; }
+
             var msg = new byte[len + 1];
             msg[0] = 0x11;
             Buffer.BlockCopy(pcm, 0, msg, 1, len);

@@ -163,13 +163,16 @@ KVM's USB port: Digitizer / Touch Screen, bound by Linux hid-multitouch, with `I
   - mic: 48 kHz mono
 - It is off by default. Phone Corner turns it on (`usb_audio`) while "Play the phone's sound" or
   "Microphone" is enabled, and bridges it over `wss://<kvm>/uac`.
-- Status on the S24, firmware v.0.76.0-11-g8bd1929:
-  - **Phone → laptop works.** An MP3 in Chrome played; the KVM counted 868k non-zero samples and
-    the laptop played them.
-  - **Laptop mic → phone does not work yet.** The isochronous IN endpoint never sends
-    (`inPackets 0` in `GET /api/v1/uac`).
-- Until it does, the phone records silence from the USB mic. Turn both sound options off before a
-  call, so the phone uses its own mic and speaker.
+- Status on the S24, firmware branch commit 9f3bae2 (the mic endpoint is driven from the SOF
+  interrupt), both directions work:
+  - **Phone → laptop:** an MP3 in Chrome played on the laptop (about 676k non-zero samples
+    counted by the KVM).
+  - **Laptop → phone:** a 1 kHz test tone (`KvmMicTestTone`) recorded on the phone through its USB
+    mic at level 14,857, around 1 kHz. The KVM sent 7,065 packets and missed 88.
+- "Microphone" in the tray menu sets `usb_audio_mic`:
+  - Off: the headset is speaker-only, and the phone keeps its own mic for calls.
+  - On: the phone records from the laptop mic. The laptop mic opens only while the phone records.
+- If the laptop mic is muted, the overlay says "the laptop mic is SILENT".
 
 **Sound from the phone over HDMI I2S (stock ESPKVM firmware):**
 
