@@ -156,7 +156,22 @@ KVM's USB port: Digitizer / Touch Screen, bound by Linux hid-multitouch, with `I
   reports its own capture lag. ESPKVM only sends frames when the picture changes, so a still
   screen shows 1–2 fps.
 
-**Sound from the phone over the KVM (ESPKVM):**
+**Sound over USB (patched ESPKVM firmware, `phone-touch-mic` branch):**
+
+- The KVM can present a UAC2 USB headset to the phone:
+  - speaker: 48 kHz stereo, 1 ms packets
+  - mic: 48 kHz mono
+- It is off by default. Phone Corner turns it on (`usb_audio`) while "Play the phone's sound" or
+  "Microphone" is enabled, and bridges it over `wss://<kvm>/uac`.
+- Status on the S24, firmware v.0.76.0-11-g8bd1929:
+  - **Phone → laptop works.** An MP3 in Chrome played; the KVM counted 868k non-zero samples and
+    the laptop played them.
+  - **Laptop mic → phone does not work yet.** The isochronous IN endpoint never sends
+    (`inPackets 0` in `GET /api/v1/uac`).
+- Until it does, the phone records silence from the USB mic. Turn both sound options off before a
+  call, so the phone uses its own mic and speaker.
+
+**Sound from the phone over HDMI I2S (stock ESPKVM firmware):**
 
 - The TC358743 extracts HDMI audio as I2S, and ESPKVM's firmware can read it and stream it as Opus
   on `/audio`.
