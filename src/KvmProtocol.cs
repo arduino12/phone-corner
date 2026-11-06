@@ -70,7 +70,7 @@ namespace PhoneCorner
         /// Make the KVM present (or stop presenting) its USB headset to the target. Returns false when
         /// the firmware has no such setting. Changing it re-attaches USB on the KVM.
         /// </summary>
-        public virtual bool SyncUsbAudio(bool want) { return false; }
+        public virtual bool SyncUsbAudio(bool want, bool mic) { return false; }
 
         /// <summary>Handle a non-pong message from the device; returns a status line or null.</summary>
         public virtual string OnMessage(byte[] m, int len) { return null; }
@@ -172,7 +172,11 @@ namespace PhoneCorner
 
         public override Uri AudioUri { get { return new Uri(WsBase, "uac"); } }
 
-        public override bool SyncUsbAudio(bool want)
+        /// <summary>
+        /// usb_audio = present a headset at all; usb_audio_mic = include its microphone (off keeps the
+        /// phone on its own mic, e.g. for calls). Only keys the firmware has are touched.
+        /// </summary>
+        public override bool SyncUsbAudio(bool want, bool mic)
         {
             try
             {
@@ -180,16 +184,20 @@ namespace PhoneCorner
                 var get = Request("api/v1/settings", "GET");
                 using (var resp = (HttpWebResponse)get.GetResponse())
                     cur = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(ReadBody(resp));
-                object v;
+                object v, vm;
                 if (cur == null || !cur.TryGetValue("usb_audio", out v)) return false; // stock firmware
-                if (v is bool && (bool)v == want) return true;
+                var changes = new List<string>();
+                if (!(v is bool) || (bool)v != want) changes.Add("\"usb_audio\":" + (want ? "true" : "false"));
+                if (cur.TryGetValue("usb_audio_mic", out vm) && (!(vm is bool) || (bool)vm != mic))
+                    changes.Add("\"usb_audio_mic\":" + (mic ? "true" : "false"));
+                if (changes.Count == 0) return true;
 
                 var put = Request("api/v1/settings", "PUT");
                 put.ContentType = "application/json";
-                var body = Encoding.UTF8.GetBytes("{\"usb_audio\":" + (want ? "true" : "false") + "}");
+                var body = Encoding.UTF8.GetBytes("{" + string.Join(",", changes) + "}");
                 using (var rs = put.GetRequestStream()) rs.Write(body, 0, body.Length);
                 using ((HttpWebResponse)put.GetResponse()) { }
-                Log.Write("kvm: USB headset " + (want ? "turned on" : "turned off") + " on the KVM");
+                Log.Write("kvm: USB headset " + (want ? "on" : "off") + (want ? (mic ? " with microphone" : ", speaker only") : "") + " (" + string.Join(", ", changes) + ")");
                 return true;
             }
             catch (Exception ex)
