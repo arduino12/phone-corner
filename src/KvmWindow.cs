@@ -163,7 +163,55 @@ namespace PhoneCorner
             base.WndProc(ref m);
         }
 
+        /// <summary>Trackpad mode: finger drags move the cursor, tap = click.</summary>
         bool Relative { get { return _s.KvmPointer == "relative"; } }
+        /// <summary>Tap-where-you-touch through the relative mouse (what Android actually accepts).</summary>
+        bool Seek { get { return _s.KvmPointer != "relative" && _s.KvmPointer != "absolute"; } }
+        /// <summary>Button reports go to the relative-mouse interface.</summary>
+        bool UsesRelDevice { get { return _s.KvmPointer != "absolute"; } }
+
+        // Seek mode: where we believe the cursor is, in mouse counts from the phone's top-left.
+        double _estX, _estY;
+        bool _estValid;
+
+        /// <summary>
+        /// Moves the phone's cursor to (u, v) of its screen. Android moves a mouse linearly for a
+        /// single report after a pause, so: slam into the top-left corner, wait a moment, then jump
+        /// in one report. Later moves are relative to that.
+        /// </summary>
+        void SeekTo(Point p, bool rehome)
+        {
+            var ss = Session;
+            if (ss == null) return;
+            double u, v;
+            Norm(p, out u, out v);
+            _lastU = u; _lastV = v;
+
+            int shortPx = 1080, longPx = 2340;
+            var m = System.Text.RegularExpressions.Regex.Match(_s.KvmPhoneSize ?? "", @"(\d+)\s*[xX×]\s*(\d+)");
+            if (m.Success)
+            {
+                int a = int.Parse(m.Groups[1].Value), b = int.Parse(m.Groups[2].Value);
+                shortPx = Math.Min(a, b); longPx = Math.Max(a, b);
+            }
+            bool landscape = ClientSize.Width > ClientSize.Height;
+            double gain = _s.KvmPixelsPerCount > 0.1 ? _s.KvmPixelsPerCount : 3.0;
+            double tx = u * (landscape ? longPx : shortPx) / gain;
+            double ty = v * (landscape ? shortPx : longPx) / gain;
+
+            if (rehome || !_estValid)
+            {
+                ss.Send(ss.Protocol.Rel(_buttons, -32767, -32767));
+                ss.Delay(20);
+                _estX = _estY = 0;
+                _estValid = true;
+            }
+            int dx = (int)Math.Round(tx - _estX), dy = (int)Math.Round(ty - _estY);
+            if (dx == 0 && dy == 0) return;
+            ss.Send(ss.Protocol.Rel(_buttons, dx, dy));
+            _estX += dx;
+            _estY += dy;
+        }
 
         void Norm(Point p, out double u, out double v)
         {
@@ -188,7 +236,7 @@ namespace PhoneCorner
             if (ss == null || b == _buttons) { _buttons = b; return; }
             double nx, ny;
             ss.MapToDevice(_lastU, _lastV, out nx, out ny);
-            ss.Send(ss.Protocol.Buttons(_buttons, b, nx, ny, Relative));
+            ss.Send(ss.Protocol.Buttons(_buttons, b, nx, ny, UsesRelDevice));
             _buttons = b;
         }
 
@@ -209,6 +257,12 @@ namespace PhoneCorner
         void TouchDown(Point p)
         {
             _touchActive = true;
+            if (Seek)
+            {
+                SeekTo(p, true);
+                SetButtons(_buttons | 1);
+                return;
+            }
             if (!Relative)
             {
                 SendAbsMove(p);
@@ -226,6 +280,7 @@ namespace PhoneCorner
         void TouchMove(Point p)
         {
             if (!_touchActive) return;
+            if (Seek) { SeekTo(p, false); return; }
             if (!Relative) { SendAbsMove(p); return; }
             if (Math.Abs(p.X - _relDownAt.X) > 8 || Math.Abs(p.Y - _relDownAt.Y) > 8)
             {
@@ -239,6 +294,12 @@ namespace PhoneCorner
         {
             if (!_touchActive) return;
             _touchActive = false;
+            if (Seek)
+            {
+                SeekTo(p, false);
+                SetButtons(_buttons & ~1);
+                return;
+            }
             if (!Relative)
             {
                 SendAbsMove(p);
@@ -279,14 +340,18 @@ namespace PhoneCorner
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
-            if (Relative) _relLast = e.Location; else SendAbsMove(e.Location);
+            if (Seek) SeekTo(e.Location, _buttons == 0); // re-anchor on the first button
+            else if (Relative) _relLast = e.Location;
+            else SendAbsMove(e.Location);
             SetButtons(_buttons | Bit(e.Button));
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             if (_touchActive) return;
-            if (Relative) SendRel(e.Location); else SendAbsMove(e.Location);
+            if (Seek) SeekTo(e.Location, false);
+            else if (Relative) SendRel(e.Location);
+            else SendAbsMove(e.Location);
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -307,7 +372,7 @@ namespace PhoneCorner
             if (steps == 0) steps = Math.Sign(e.Delta);
             double nx, ny;
             ss.MapToDevice(_lastU, _lastV, out nx, out ny);
-            ss.Send(ss.Protocol.Wheel(_buttons, nx, ny, steps, Relative), false);
+            ss.Send(ss.Protocol.Wheel(_buttons, nx, ny, steps, UsesRelDevice), false);
         }
 
         protected override void Dispose(bool disposing)

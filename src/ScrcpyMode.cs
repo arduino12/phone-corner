@@ -136,11 +136,45 @@ namespace PhoneCorner
                 return;
             }
 
+            RestoreDisplayIfNeeded(adb, dev.Serial);
             double a = adb.DisplayAspect(dev.Serial);
             if (a > 0) _aspect = a;
             _transport = dev.IsNetwork ? "Wi-Fi" : "USB";
 
-            Rectangle r = Placement.Compute(_s, _aspect);
+            // Pixel-perfect: the window shows the phone's pixels 1:1. If the phone's resolution is
+            // taller than the screen, the phone renders at the window's size instead (wm size +
+            // proportional wm density, so the layout stays the same), restored when we stop.
+            _pixelSize = Size.Empty;
+            string restoreCmd = null;
+            bool pixelPerfect = _s.SizePercent <= 0;
+            if (pixelPerfect)
+            {
+                var wm = adb.ReadDisplay(dev.Serial);
+                if (wm != null)
+                {
+                    Size fit = Placement.MaxFit(_s, wm.Width / (double)wm.Height);
+                    if (wm.Width <= fit.Width && wm.Height <= fit.Height)
+                    {
+                        _pixelSize = new Size(wm.Width, wm.Height);
+                    }
+                    else
+                    {
+                        int density = (int)Math.Round(wm.Density * fit.Width / (double)wm.Width);
+                        restoreCmd = (wm.SizeOverride == null ? "wm size reset" : "wm size " + wm.SizeOverride) + "; " +
+                                     (wm.DensityOverride == null ? "wm density reset" : "wm density " + wm.DensityOverride);
+                        _s.WmRestore = dev.Serial + "|" + restoreCmd;
+                        _s.Save();
+                        adb.Shell(dev.Serial, "wm size " + fit.Width + "x" + fit.Height, 8000);
+                        adb.Shell(dev.Serial, "wm density " + density, 8000);
+                        Log.Write("adb: pixel-perfect: phone renders at " + fit.Width + "x" + fit.Height + " @ " + density + " dpi (was " +
+                                  wm.Width + "x" + wm.Height + " @ " + wm.Density + ")");
+                        _pixelSize = fit;
+                    }
+                    _aspect = _pixelSize.Width / (double)_pixelSize.Height;
+                }
+            }
+
+            Rectangle r = Placement.Compute(_s, _aspect, _pixelSize);
             var args = new System.Collections.Generic.List<string>
             {
                 "-s", Quote(dev.Serial),
@@ -154,7 +188,12 @@ namespace PhoneCorner
             };
             if (!_s.Audio) args.Add("--no-audio");
             if (_s.TurnScreenOff) args.Add("--turn-screen-off");
-            if (_s.MaxSize < 0)
+            if (string.Equals(_s.Keyboard, "uhid", StringComparison.OrdinalIgnoreCase)) args.Add("--keyboard=uhid");
+            if (pixelPerfect)
+            {
+                // Video = the phone's display = the window: nothing is scaled anywhere.
+            }
+            else if (_s.MaxSize < 0)
             {
                 // Phone encodes at the window's size: 1:1 pixels, nothing for the PC to shrink.
                 args.Add("--max-size=" + Math.Max(r.Width, r.Height));
@@ -190,6 +229,14 @@ namespace PhoneCorner
             lock (_gate) _proc = p;
             _fps = 0;
             SetStatus("Connected over " + _transport + " (" + (dev.Model ?? dev.Serial).Replace('_', ' ') + ")");
+            if (restoreCmd != null)
+            {
+                // Runs on the phone, outside adb's session: undoes the override once scrcpy's server
+                // is gone, even if the cable is pulled or this app is killed. ("Serve[r]" keeps
+                // pgrep from matching this watcher's own command line.)
+                adb.Shell(dev.Serial, "\"setsid sh -c 'sleep 8; while pgrep -f genymobile.scrcpy.Serve[r] >/dev/null; do sleep 2; done; " +
+                                      restoreCmd + "' </dev/null >/dev/null 2>&1 &\"", 8000);
+            }
 
             while (!p.HasExited && !_stopping && !_restartRequested)
                 _wake.WaitOne(250);
@@ -198,8 +245,29 @@ namespace PhoneCorner
             Log.Write("adb: scrcpy exited with code " + SafeExitCode(p));
             lock (_gate) _proc = null;
             _fps = 0;
+            if (restoreCmd != null) RestoreDisplayIfNeeded(adb, dev.Serial);
             if (!_stopping) SetStatus("Disconnected — retrying…");
             p.Dispose();
+        }
+
+        Size _pixelSize = Size.Empty; // pixel-perfect video size, portrait; Empty when not pixel-perfect
+
+        /// <summary>Undo a pixel-perfect display override left on this phone (normal stop or after a crash).</summary>
+        void RestoreDisplayIfNeeded(Adb adb, string serial)
+        {
+            string w = _s.WmRestore ?? "";
+            int bar = w.IndexOf('|');
+            if (bar <= 0 || w.Substring(0, bar) != serial) return;
+            string cmd = w.Substring(bar + 1);
+            string o = adb.Shell(serial, "\"" + cmd + "\"", 8000);
+            if (o.Contains("error"))
+            {
+                Log.Write("adb: could not restore the phone's display yet: " + o.Trim());
+                return;
+            }
+            Log.Write("adb: restored the phone's display (" + cmd + ")");
+            _s.WmRestore = "";
+            _s.Save();
         }
 
         AdbDevice PickDevice(Adb adb)
@@ -338,7 +406,9 @@ namespace PhoneCorner
             bool contentLandscape = _aspect > 1.0;
             if (windowLandscape != contentLandscape && Math.Abs(r.Width - r.Height) > 8) _aspect = 1.0 / _aspect;
 
-            Rectangle t = Placement.Compute(_s, _aspect);
+            Size px = _pixelSize;
+            if (!px.IsEmpty && _aspect > 1.0) px = new Size(px.Height, px.Width);
+            Rectangle t = Placement.Compute(_s, _aspect, px);
             bool sizeOff = Math.Abs(r.Width - t.Width) > 1 || Math.Abs(r.Height - t.Height) > 1;
             if (sizeOff || r.Left != t.X || r.Top != t.Y)
             {

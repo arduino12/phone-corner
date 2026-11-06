@@ -95,6 +95,34 @@ namespace PhoneCorner
             return Math.Min(w, h) / Math.Max(w, h);
         }
 
+        public sealed class DisplayInfo
+        {
+            /// <summary>Current (override or physical) size, portrait.</summary>
+            public int Width, Height, Density;
+            /// <summary>"WxH" / "dpi" the user had overridden before us, or null.</summary>
+            public string SizeOverride, DensityOverride;
+        }
+
+        public DisplayInfo ReadDisplay(string serial)
+        {
+            string size = Shell(serial, "wm size", 8000), dens = Shell(serial, "wm density", 8000);
+            var phys = Regex.Match(size, @"Physical size:\s*(\d+)x(\d+)");
+            var ovr = Regex.Match(size, @"Override size:\s*(\d+)x(\d+)");
+            var pd = Regex.Match(dens, @"Physical density:\s*(\d+)");
+            var od = Regex.Match(dens, @"Override density:\s*(\d+)");
+            if (!phys.Success || !pd.Success) return null;
+            var m = ovr.Success ? ovr : phys;
+            int a = int.Parse(m.Groups[1].Value), b = int.Parse(m.Groups[2].Value);
+            return new DisplayInfo
+            {
+                Width = Math.Min(a, b),
+                Height = Math.Max(a, b),
+                Density = int.Parse((od.Success ? od : pd).Groups[1].Value),
+                SizeOverride = ovr.Success ? ovr.Groups[1].Value + "x" + ovr.Groups[2].Value : null,
+                DensityOverride = od.Success ? od.Groups[1].Value : null,
+            };
+        }
+
         public string WifiIp(string serial)
         {
             string o = Shell(serial, "ip -f inet addr show wlan0", 8000);

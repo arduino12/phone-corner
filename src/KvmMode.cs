@@ -119,7 +119,7 @@ namespace PhoneCorner
         void Place()
         {
             if (_win == null || _win.IsDisposed || _hidden || _dragging) return;
-            Rectangle r = Placement.Compute(_s, _aspect);
+            Rectangle r = Target();
             if (_win.Bounds != r)
             {
                 Native.SetWindowPos(_win.Handle, Native.HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, Native.SWP_NOACTIVATE);
@@ -156,10 +156,16 @@ namespace PhoneCorner
         {
             if (_win != null && !_win.IsDisposed)
             {
-                Rectangle r = Placement.Compute(_s, _aspect);
+                Rectangle r = Target();
                 Placement.Shape(_win.Handle, _s, r.Size);
             }
             Place();
+        }
+
+        /// <summary>Pixel-perfect mode shows the capture's phone pixels 1:1 (e.g. 354×768 from a 1024×768 capture).</summary>
+        Rectangle Target()
+        {
+            return Placement.Compute(_s, _aspect, _session != null ? _session.CropSize : Size.Empty);
         }
 
         public void Dispose()

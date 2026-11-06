@@ -472,6 +472,18 @@ namespace PhoneCorner
             foreach (var m in msgs) Send(m, false);
         }
 
+        public void Delay(int ms)
+        {
+            var ch = _channel;
+            if (ch != null) ch.EnqueueDelay(ms);
+        }
+
+        /// <summary>Size of the phone picture in the capture's own pixels (for pixel-perfect windows).</summary>
+        public Size CropSize
+        {
+            get { lock (_geo) return _crop.Size; }
+        }
+
         public void Dispose()
         {
             _cts.Cancel();
@@ -487,7 +499,7 @@ namespace PhoneCorner
     /// <summary>The KVM's input WebSocket: ordered sends, mouse-move coalescing, ping/RTT.</summary>
     internal sealed class InputChannel : IDisposable
     {
-        sealed class Msg { public byte[] Data; public bool Coalesce; }
+        sealed class Msg { public byte[] Data; public bool Coalesce; public int DelayMs; }
 
         readonly KvmProtocol _p;
         readonly bool _relative;
@@ -519,6 +531,13 @@ namespace PhoneCorner
             _signal.Set();
         }
 
+        /// <summary>Pause the outgoing stream (e.g. so the target sees two moves as separate motions).</summary>
+        public void EnqueueDelay(int ms)
+        {
+            lock (_queue) _queue.Add(new Msg { DelayMs = ms });
+            _signal.Set();
+        }
+
         public void Run(CancellationToken ct)
         {
             _p.ConfigureWs(_ws);
@@ -541,7 +560,11 @@ namespace PhoneCorner
                     batch = new List<Msg>(_queue);
                     _queue.Clear();
                 }
-                foreach (var m in batch) SendNow(m.Data, ct);
+                foreach (var m in batch)
+                {
+                    if (m.Data == null) Thread.Sleep(m.DelayMs);
+                    else SendNow(m.Data, ct);
+                }
 
                 long now = _clock.ElapsedMilliseconds;
                 if (Interlocked.Read(ref _pingSentAt) < 0 && now - lastPing >= 1000)

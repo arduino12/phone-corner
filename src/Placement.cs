@@ -23,31 +23,71 @@ namespace PhoneCorner
         /// </summary>
         public static Rectangle Compute(Settings s, double aspect)
         {
+            return Compute(s, aspect, Size.Empty);
+        }
+
+        /// <summary>Room kept above/below the phone for the toolbar pill (DIPs).</summary>
+        public const int ToolbarReserveDip = 42;
+
+        /// <summary>
+        /// Like Compute(s, aspect), but in pixel-perfect mode (SizePercent 0) the window is exactly
+        /// <paramref name="pixelSize"/>, so one video pixel is one screen pixel. If that doesn't fit,
+        /// the largest size that does is used instead.
+        /// </summary>
+        public static Rectangle Compute(Settings s, double aspect, Size pixelSize)
+        {
             Rectangle work = TargetScreen(s).WorkingArea;
             double scale = Native.ScaleFor(work);
             int margin = (int)Math.Round(s.MarginDip * scale);
-
-            int pct = Math.Max(15, Math.Min(95, s.SizePercent));
-            int longSide = (int)Math.Round(work.Height * pct / 100.0);
             int w, h;
-            if (aspect <= 1.0)
+
+            if (s.SizePercent <= 0)
             {
-                h = longSide;
-                w = (int)Math.Round(h * aspect);
+                Size fit = MaxFit(s, aspect);
+                bool fits = !pixelSize.IsEmpty && pixelSize.Width <= work.Width - 2 * margin &&
+                            pixelSize.Height <= work.Height - 2 * margin - (int)Math.Round(ToolbarReserveDip * scale);
+                w = fits ? pixelSize.Width : fit.Width;
+                h = fits ? pixelSize.Height : fit.Height;
             }
             else
             {
-                w = longSide;
-                h = (int)Math.Round(w / aspect);
+                int pct = Math.Max(15, Math.Min(95, s.SizePercent));
+                int longSide = (int)Math.Round(work.Height * pct / 100.0);
+                if (aspect <= 1.0)
+                {
+                    h = longSide;
+                    w = (int)Math.Round(h * aspect);
+                }
+                else
+                {
+                    w = longSide;
+                    h = (int)Math.Round(w / aspect);
+                }
+                // Never exceed the work area.
+                if (w > work.Width - 2 * margin) { w = work.Width - 2 * margin; h = (int)Math.Round(w / aspect); }
+                if (h > work.Height - 2 * margin) { h = work.Height - 2 * margin; w = (int)Math.Round(h * aspect); }
             }
-            // Never exceed the work area.
-            if (w > work.Width - 2 * margin) { w = work.Width - 2 * margin; h = (int)Math.Round(w / aspect); }
-            if (h > work.Height - 2 * margin) { h = work.Height - 2 * margin; w = (int)Math.Round(h * aspect); }
 
             string c = (s.Corner ?? "bottom-right").ToLowerInvariant();
             int x = c.EndsWith("left") ? work.Left + margin : work.Right - margin - w;
             int y = c.StartsWith("top") ? work.Top + margin : work.Bottom - margin - h;
             return new Rectangle(x, y, w, h);
+        }
+
+        /// <summary>
+        /// Largest window with this aspect that fits the work area (leaving room for the toolbar),
+        /// with both sides multiples of 16: phone H.264 encoders pad other widths (440 came out as 448).
+        /// </summary>
+        public static Size MaxFit(Settings s, double aspect)
+        {
+            Rectangle work = TargetScreen(s).WorkingArea;
+            double scale = Native.ScaleFor(work);
+            int margin = (int)Math.Round(s.MarginDip * scale);
+            int availW = work.Width - 2 * margin;
+            int availH = work.Height - 2 * margin - (int)Math.Round(ToolbarReserveDip * scale);
+            int h = availH, w = (int)Math.Floor(h * aspect);
+            if (w > availW) { w = availW; h = (int)Math.Floor(w / aspect); }
+            return new Size(w - w % 16, h - h % 16);
         }
 
         public static int RadiusFor(Settings s, Size size)

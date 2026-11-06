@@ -46,7 +46,18 @@ namespace PhoneCorner
         public string VideoBitRate { get; set; }
         public bool TurnScreenOff { get; set; }
         public bool Audio { get; set; }
+        /// <summary>
+        /// "uhid": scrcpy acts as a real USB keyboard, so the phone's own keyboard languages apply
+        /// (Hebrew works; switch language on the phone side). "sdk": injected key events (ASCII only).
+        /// </summary>
+        public string Keyboard { get; set; }
         public string ExtraScrcpyArgs { get; set; }
+        /// <summary>
+        /// Set while the phone's display size/density is overridden for pixel-perfect mode:
+        /// "serial|size-to-restore|density-to-restore" ("reset" = no previous override).
+        /// Lets the next start undo it if the app was killed.
+        /// </summary>
+        public string WmRestore { get; set; }
 
         // ---- KVM ----
         /// <summary>"espkvm" or "pikvm".</summary>
@@ -55,8 +66,18 @@ namespace PhoneCorner
         public string KvmUrl { get; set; }
         public string KvmUser { get; set; }
         public string KvmPassword { get; set; }
-        /// <summary>"absolute" or "relative".</summary>
+        /// <summary>
+        /// "touch": tap where you touch, using the KVM's relative mouse (Android ignores absolute
+        /// mice: it only takes absolute X/Y from devices that report touch). Each touch-down sends
+        /// the cursor to the top-left corner and then jumps to the target in one report, which
+        /// Android moves linearly.
+        /// "absolute": the KVM's absolute pointer (PCs, Samsung DeX). "relative": trackpad.
+        /// </summary>
         public string KvmPointer { get; set; }
+        /// <summary>Phone's screen in pixels, portrait (S24: 1080x2340). Used by "touch" pointer mode.</summary>
+        public string KvmPhoneSize { get; set; }
+        /// <summary>Phone pixels the cursor moves per mouse count (S24 measured: 3.065, about density/160).</summary>
+        public double KvmPixelsPerCount { get; set; }
         /// <summary>Crop the black pillar/letter-box bars around the mirrored phone image.</summary>
         public bool KvmAutoCrop { get; set; }
         /// <summary>Show fps / latency numbers on the KVM window.</summary>
@@ -94,13 +115,17 @@ namespace PhoneCorner
             VideoBitRate = "8M";
             TurnScreenOff = false;
             Audio = false;
+            Keyboard = "uhid";
             ExtraScrcpyArgs = "";
+            WmRestore = "";
 
             KvmType = "espkvm";
             KvmUrl = "";
             KvmUser = "admin";
             KvmPassword = "";
-            KvmPointer = "absolute";
+            KvmPointer = "touch";
+            KvmPhoneSize = "1080x2340";
+            KvmPixelsPerCount = 3.065;
             KvmAutoCrop = true;
             ShowStats = true;
             KvmPhoneAspect = 1080.0 / 2340.0;

@@ -51,6 +51,35 @@ Developer options → **Wireless debugging** (the app finds paired phones over m
 The Direct3D renderer that scrcpy uses by default shrinks the picture without smoothing, which makes
 text look rough. That's why every option except "Match window" switches to OpenGL.
 
+### Size → Pixel-perfect 1:1
+
+One phone pixel is one screen pixel.
+
+- **ADB mode:** a 1080×2340 phone doesn't fit on a 1080-pixel-tall screen, so the phone itself
+  renders at the window's size for as long as it is mirrored.
+  - It uses `wm size` and a proportional `wm density`. On a 1080p laptop that's 432×960 at 192 dpi
+    instead of 1080×2340 at 480, with the same layout. Sides are multiples of 16 because phone
+    encoders pad any other width.
+  - Your previous values are restored when mirroring stops.
+  - A small watcher process on the phone also restores them if the cable is pulled or the app is
+    killed (tested: back to normal within about 4 s of a hard kill).
+  - Catch: apps that don't redraw after a live density change can look oversized until you reopen
+    them. YouTube does this.
+- **KVM mode:** the window is exactly the size of the phone inside the capture (354×768 from a
+  1024×768 EDID), with no scaling.
+
+### Hebrew and other languages (ADB mode)
+
+**ADB options → Keyboard: physical** (the default) makes scrcpy show up on the phone as a real USB
+keyboard (UHID). The phone's own keyboard languages then apply.
+
+- Switch language on the phone side with Shift+Space or Ctrl+Space. Windows' own Alt+Shift
+  doesn't change the phone's language.
+- The older "injected" mode can only type characters on an English key map. Hebrew comes out as
+  English letters, and the log shows "Could not inject char u+05d7".
+- If the phone's on-screen keyboard stops appearing while you mirror, turn on Settings → General
+  management → Physical keyboard → Show on-screen keyboard.
+
 ## KVM mode (no developer mode)
 
 Wiring:
@@ -74,18 +103,55 @@ S24 USB-C ──► dock ──HDMI──► ESPKVM / PiKVM (HDMI in)
 
 How it works:
 
-- The app finds the phone inside the 1920×1080 HDMI picture (black bars left and right in
-  portrait, top and bottom in landscape) and crops to it. Set `KvmPhoneAspect` (short side / long
-  side) for phones other than the S24.
-- Touches go out as absolute USB-mouse events over the KVM's WebSocket.
-  - ESPKVM: binary `/ws`, range 0..32767.
-  - PiKVM: binary `/api/ws`, range -32768..32767.
-- If the phone moves the cursor like a trackpad instead of jumping to your finger, switch
-  **KVM options → Pointer: relative (trackpad)**. In that mode tap = click, hold then drag = drag.
-- If the pointer lands in the wrong place under Samsung DeX, set `"KvmInputSpace": "frame"`.
+- The app finds the phone inside the HDMI picture (black bars left and right in portrait, top and
+  bottom in landscape) and crops to it. Set `KvmPhoneAspect` (short side / long side) for phones
+  other than the S24.
+- The ESP32-P4's camera interface limits ESPKVM to small HDMI modes, so give it a 1024×768 EDID.
+
+**Touch (measured on an S24 with ESPKVM v0.76):**
+
+- **Android ignores the KVM's absolute pointer.** It only takes absolute X/Y from a device that
+  reports touch contact, and a USB "absolute mouse" doesn't. ESPKVM's absolute pointer (event10)
+  never shows up in `dumpsys input`. Only its relative mouse does (CURSOR, POINTER mode).
+- So the default **Pointer: tap where you touch** works through the relative mouse:
+  1. Each touch-down sends the cursor into the top-left corner.
+  2. 20 ms later it jumps to the target in one report.
+  3. The drag follows from there.
+- Android moves a single report linearly, even with mouse acceleration on: 1 count = 3.065 phone
+  pixels on the S24, which is about density/160. Set that in `KvmPixelsPerCount`, and the phone's
+  resolution in `KvmPhoneSize`.
+- Fast drags are accelerated by Android, so the cursor gets ahead of your finger. Turning mouse
+  acceleration off on the phone, where its settings offer it, makes drags exact too.
+- PiKVM's relative mouse only takes ±127 per report, so jumps are split up and less exact there.
+- Other pointer modes:
+  - **absolute:** the KVM's absolute pointer, for PCs and DeX. With DeX set
+    `"KvmInputSpace": "frame"`.
+  - **trackpad:** tap = click, hold then drag = drag.
 - A mouse also works in the KVM window: hover, right-click is Android's Back, and the wheel scrolls.
 - **Show performance stats** overlays fps, Mb/s, decode time and input round-trip. ESPKVM also
-  reports its own capture lag.
+  reports its own capture lag. ESPKVM only sends frames when the picture changes, so a still
+  screen shows 1–2 fps.
+
+**Sound from the phone over the KVM (ESPKVM):**
+
+- The TC358743 extracts HDMI audio as I2S, and ESPKVM's firmware can read it and stream it as Opus
+  on `/audio`.
+- Wiring for a Geekworm C790 and a Waveshare ESP32-P4-ETH:
+
+  | C790 5-pin audio connector | Signal | ESP32-P4-ETH |
+  |---|---|---|
+  | SCK | BCLK | GPIO 15 |
+  | WFS | LRCK / WS | GPIO 16 |
+  | SD | data | GPIO 17 |
+  | GND | ground | GND pad next to 15–17 |
+  | OSCK | MCLK | leave unconnected |
+
+  These are 3.3 V levels, so no level shifter is needed. Check the board's silkscreen before
+  soldering; the firmware marks the header table as unverified.
+- Then in ESPKVM: Settings → Audio → HDMI audio on, BCLK 15, WS 16, DATA 17.
+- Phone Corner doesn't play this stream yet (it needs an Opus decoder).
+- Microphone from the laptop to the phone would need a new USB audio interface in the ESPKVM
+  firmware.
 
 The keyboard is not forwarded in KVM mode yet. Use the phone's on-screen keyboard.
 

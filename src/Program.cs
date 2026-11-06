@@ -160,13 +160,25 @@ namespace PhoneCorner
             m.Items.Add(mode);
 
             var size = new ToolStripMenuItem("Size");
+            bool adbMode = _s.Mode != "kvm";
+            size.DropDownItems.Add(Radio(adbMode
+                    ? "Pixel-perfect 1:1 (phone renders at window size)"
+                    : "Pixel-perfect 1:1 (capture pixels, no scaling)",
+                _s.SizePercent <= 0, () =>
+                {
+                    bool was = _s.SizePercent <= 0;
+                    ChangeAndSave(() => _s.SizePercent = 0, adbMode && !was);
+                }));
+            size.DropDownItems.Add(new ToolStripSeparator());
             foreach (int pct in new[] { 40, 50, 60, 70, 80, 90 })
             {
                 int p = pct;
                 size.DropDownItems.Add(Radio(p + "% of screen height", _s.SizePercent == p, () =>
                 {
-                    ChangeAndSave(() => _s.SizePercent = p, false);
-                    ReconnectIfMatchingWindow();
+                    // Leaving ADB pixel-perfect needs a restart so the phone's display is restored.
+                    bool leavingPixelPerfect = adbMode && _s.SizePercent <= 0;
+                    ChangeAndSave(() => _s.SizePercent = p, leavingPixelPerfect);
+                    if (!leavingPixelPerfect) ReconnectIfMatchingWindow();
                 }));
             }
             m.Items.Add(size);
@@ -174,7 +186,11 @@ namespace PhoneCorner
             var res = new ToolStripMenuItem("Resolution");
             if (_s.Mode == "kvm")
             {
-                res.DropDownItems.Add(new ToolStripMenuItem("KVM: fixed by the HDMI capture (phone ≈ 500×1080 inside 1920×1080)") { Enabled = false });
+                res.DropDownItems.Add(new ToolStripMenuItem("KVM: set by the HDMI capture (EDID); Size → Pixel-perfect shows it 1:1") { Enabled = false });
+            }
+            else if (_s.SizePercent <= 0)
+            {
+                res.DropDownItems.Add(new ToolStripMenuItem("Pixel-perfect: the phone renders at exactly the window's size") { Enabled = false });
             }
             else
             {
@@ -223,6 +239,9 @@ namespace PhoneCorner
             adb.DropDownItems.Add(new ToolStripSeparator());
             adb.DropDownItems.Add(Check("Turn phone screen off while mirroring", _s.TurnScreenOff, () => ChangeAndSave(() => _s.TurnScreenOff = !_s.TurnScreenOff, true)));
             adb.DropDownItems.Add(Check("Play phone audio on the laptop", _s.Audio, () => ChangeAndSave(() => _s.Audio = !_s.Audio, true)));
+            adb.DropDownItems.Add(new ToolStripSeparator());
+            adb.DropDownItems.Add(Radio("Keyboard: physical (phone's languages, Hebrew OK)", _s.Keyboard == "uhid", () => ChangeAndSave(() => _s.Keyboard = "uhid", true)));
+            adb.DropDownItems.Add(Radio("Keyboard: injected (English only)", _s.Keyboard != "uhid", () => ChangeAndSave(() => _s.Keyboard = "sdk", true)));
             if (!string.IsNullOrEmpty(_s.WifiAddress))
                 adb.DropDownItems.Add(new ToolStripMenuItem("Wi-Fi address: " + _s.WifiAddress) { Enabled = false });
             m.Items.Add(adb);
@@ -231,8 +250,9 @@ namespace PhoneCorner
             kvm.DropDownItems.Add(Radio("ESPKVM", _s.KvmType != "pikvm", () => ChangeAndSave(() => _s.KvmType = "espkvm", _s.Mode == "kvm")));
             kvm.DropDownItems.Add(Radio("PiKVM", _s.KvmType == "pikvm", () => ChangeAndSave(() => _s.KvmType = "pikvm", _s.Mode == "kvm")));
             kvm.DropDownItems.Add(new ToolStripSeparator());
-            kvm.DropDownItems.Add(Radio("Pointer: absolute (tap where you touch)", _s.KvmPointer != "relative", () => ChangeAndSave(() => _s.KvmPointer = "absolute", _s.Mode == "kvm")));
-            kvm.DropDownItems.Add(Radio("Pointer: relative (trackpad)", _s.KvmPointer == "relative", () => ChangeAndSave(() => _s.KvmPointer = "relative", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(Radio("Pointer: tap where you touch (Android)", _s.KvmPointer != "relative" && _s.KvmPointer != "absolute", () => ChangeAndSave(() => _s.KvmPointer = "touch", false)));
+            kvm.DropDownItems.Add(Radio("Pointer: absolute USB mouse (PC / DeX; Android ignores it)", _s.KvmPointer == "absolute", () => ChangeAndSave(() => _s.KvmPointer = "absolute", false)));
+            kvm.DropDownItems.Add(Radio("Pointer: trackpad", _s.KvmPointer == "relative", () => ChangeAndSave(() => _s.KvmPointer = "relative", false)));
             kvm.DropDownItems.Add(new ToolStripSeparator());
             kvm.DropDownItems.Add(Check("Crop black bars around the phone", _s.KvmAutoCrop, () => ChangeAndSave(() => _s.KvmAutoCrop = !_s.KvmAutoCrop, false)));
             kvm.DropDownItems.Add(Check("Show performance stats", _s.ShowStats, () => ChangeAndSave(() => _s.ShowStats = !_s.ShowStats, false)));
