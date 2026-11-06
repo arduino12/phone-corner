@@ -1,0 +1,327 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
+[assembly: System.Reflection.AssemblyTitle("Phone Corner")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+
+namespace PhoneCorner
+{
+    internal static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            bool fresh;
+            using (var mutex = new Mutex(true, "PhoneCorner.SingleInstance", out fresh))
+            {
+                if (!fresh) return;
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.ThreadException += (s, e) => Log.Write("ui: " + e.Exception);
+                Log.Write("---- Phone Corner starting");
+                Application.Run(new TrayApp());
+            }
+        }
+    }
+
+    internal sealed class TrayApp : ApplicationContext
+    {
+        const int HotkeyId = 1;
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        Settings _s;
+        readonly NotifyIcon _tray;
+        readonly Control _ui;
+        readonly HotkeyWindow _hotkeyWindow;
+        IPhoneMode _mode;
+
+        public TrayApp()
+        {
+            _s = Settings.Load();
+            _ui = new Control();
+            _ui.CreateControl(); // gives us a UI-thread handle to marshal worker callbacks onto
+
+            _tray = new NotifyIcon
+            {
+                Icon = MakeIcon(),
+                Text = "Phone Corner",
+                Visible = true,
+                ContextMenuStrip = new ContextMenuStrip(),
+            };
+            _tray.ContextMenuStrip.Opening += (s, e) => { BuildMenu(); e.Cancel = false; };
+            _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ToggleVisible(); };
+
+            _hotkeyWindow = new HotkeyWindow(ToggleVisible);
+            RegisterHotkey();
+            StartMode();
+            BuildMenu();
+        }
+
+        // ------------------------------------------------------------------ mode lifecycle
+
+        void StartMode()
+        {
+            StopMode();
+            if (string.Equals(_s.Mode, "kvm", StringComparison.OrdinalIgnoreCase))
+                _mode = new KvmMode(_s);
+            else
+                _mode = new ScrcpyMode(_s);
+            _mode.StatusChanged += () =>
+            {
+                if (_ui.IsHandleCreated) _ui.BeginInvoke((Action)UpdateTooltip);
+            };
+            _mode.Start();
+            UpdateTooltip();
+        }
+
+        void StopMode()
+        {
+            if (_mode == null) return;
+            _mode.Dispose();
+            _mode = null;
+        }
+
+        void UpdateTooltip()
+        {
+            if (_mode == null) return;
+            string t = "Phone Corner — " + _mode.Status;
+            _tray.Text = t.Length > 63 ? t.Substring(0, 62) + "…" : t;
+        }
+
+        void ToggleVisible()
+        {
+            if (_mode != null) _mode.ToggleVisible();
+        }
+
+        void ChangeAndSave(Action change, bool restart)
+        {
+            change();
+            _s.Save();
+            if (restart) StartMode();
+            else if (_mode != null) _mode.Relayout();
+        }
+
+        // ------------------------------------------------------------------ menu
+
+        void BuildMenu()
+        {
+            var m = _tray.ContextMenuStrip;
+            m.Items.Clear();
+
+            var status = new ToolStripMenuItem(_mode == null ? "—" : _mode.Name + ": " + _mode.Status) { Enabled = false };
+            m.Items.Add(status);
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Item("Show / hide\t" + _s.Hotkey, ToggleVisible));
+            m.Items.Add(Item("Reconnect", () => { if (_mode != null) _mode.Reconnect(); }));
+            m.Items.Add(new ToolStripSeparator());
+
+            var mode = new ToolStripMenuItem("Mode");
+            mode.DropDownItems.Add(Radio("ADB — scrcpy (needs USB debugging)", _s.Mode != "kvm", () => ChangeAndSave(() => _s.Mode = "adb", true)));
+            mode.DropDownItems.Add(Radio("KVM — HDMI capture + USB mouse (no developer mode)", _s.Mode == "kvm", () => ChangeAndSave(() => _s.Mode = "kvm", true)));
+            m.Items.Add(mode);
+
+            var size = new ToolStripMenuItem("Size");
+            foreach (int pct in new[] { 40, 50, 60, 70, 80, 90 })
+            {
+                int p = pct;
+                size.DropDownItems.Add(Radio(p + "% of screen height", _s.SizePercent == p, () => ChangeAndSave(() => _s.SizePercent = p, false)));
+            }
+            m.Items.Add(size);
+
+            var corner = new ToolStripMenuItem("Corner");
+            foreach (var c in new[] { "bottom-right", "bottom-left", "top-right", "top-left" })
+            {
+                string cc = c;
+                corner.DropDownItems.Add(Radio(char.ToUpper(c[0]) + c.Substring(1).Replace('-', ' '), _s.Corner == c, () => ChangeAndSave(() => _s.Corner = cc, false)));
+            }
+            corner.DropDownItems.Add(new ToolStripSeparator());
+            corner.DropDownItems.Add(Radio("Rounded (phone-like radius)", _s.CornerStyle == "region", () => ChangeAndSave(() => _s.CornerStyle = "region", false)));
+            corner.DropDownItems.Add(Radio("Windows 11 rounding (small, smooth)", _s.CornerStyle == "dwm", () => ChangeAndSave(() => _s.CornerStyle = "dwm", false)));
+            corner.DropDownItems.Add(Radio("Square", _s.CornerStyle == "none", () => ChangeAndSave(() => _s.CornerStyle = "none", false)));
+            m.Items.Add(corner);
+
+            if (Screen.AllScreens.Length > 1)
+            {
+                var mon = new ToolStripMenuItem("Monitor");
+                mon.DropDownItems.Add(Radio("Primary", _s.Monitor == "primary", () => ChangeAndSave(() => _s.Monitor = "primary", false)));
+                foreach (var sc in Screen.AllScreens)
+                {
+                    string name = sc.DeviceName;
+                    mon.DropDownItems.Add(Radio(name.Replace(@"\\.\", "") + "  " + sc.Bounds.Width + "×" + sc.Bounds.Height,
+                        _s.Monitor == name, () => ChangeAndSave(() => _s.Monitor = name, false)));
+                }
+                m.Items.Add(mon);
+            }
+
+            var adb = new ToolStripMenuItem("ADB options");
+            foreach (var c in new[] { "auto", "usb", "wifi" })
+            {
+                string cc = c;
+                string label = c == "auto" ? "Connect: USB if plugged, else Wi-Fi" : c == "usb" ? "Connect: USB only" : "Connect: Wi-Fi only";
+                adb.DropDownItems.Add(Radio(label, _s.Connection == c, () => ChangeAndSave(() => _s.Connection = cc, true)));
+            }
+            adb.DropDownItems.Add(new ToolStripSeparator());
+            adb.DropDownItems.Add(Check("Turn phone screen off while mirroring", _s.TurnScreenOff, () => ChangeAndSave(() => _s.TurnScreenOff = !_s.TurnScreenOff, true)));
+            adb.DropDownItems.Add(Check("Play phone audio on the laptop", _s.Audio, () => ChangeAndSave(() => _s.Audio = !_s.Audio, true)));
+            if (!string.IsNullOrEmpty(_s.WifiAddress))
+                adb.DropDownItems.Add(new ToolStripMenuItem("Wi-Fi address: " + _s.WifiAddress) { Enabled = false });
+            m.Items.Add(adb);
+
+            var kvm = new ToolStripMenuItem("KVM options");
+            kvm.DropDownItems.Add(Radio("ESPKVM", _s.KvmType != "pikvm", () => ChangeAndSave(() => _s.KvmType = "espkvm", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(Radio("PiKVM", _s.KvmType == "pikvm", () => ChangeAndSave(() => _s.KvmType = "pikvm", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(new ToolStripSeparator());
+            kvm.DropDownItems.Add(Radio("Pointer: absolute (tap where you touch)", _s.KvmPointer != "relative", () => ChangeAndSave(() => _s.KvmPointer = "absolute", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(Radio("Pointer: relative (trackpad)", _s.KvmPointer == "relative", () => ChangeAndSave(() => _s.KvmPointer = "relative", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(new ToolStripSeparator());
+            kvm.DropDownItems.Add(Check("Crop black bars around the phone", _s.KvmAutoCrop, () => ChangeAndSave(() => _s.KvmAutoCrop = !_s.KvmAutoCrop, false)));
+            kvm.DropDownItems.Add(Check("Show performance stats", _s.ShowStats, () => ChangeAndSave(() => _s.ShowStats = !_s.ShowStats, false)));
+            kvm.DropDownItems.Add(new ToolStripMenuItem("Address: " + (string.IsNullOrEmpty(_s.KvmUrl) ? "(not set — Edit settings)" : _s.KvmUrl)) { Enabled = false });
+            m.Items.Add(kvm);
+
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Check("Start with Windows", IsAutostart(), ToggleAutostart));
+            m.Items.Add(Item("Edit settings…", () => Process.Start("notepad.exe", "\"" + Settings.FilePath + "\"")));
+            m.Items.Add(Item("Reload settings", () => { _s = Settings.Load(); RegisterHotkey(); StartMode(); }));
+            m.Items.Add(Item("Open log", () => Process.Start("notepad.exe", "\"" + Log.FilePath + "\"")));
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Item("Exit", ExitApp));
+        }
+
+        static ToolStripMenuItem Item(string text, Action a)
+        {
+            var i = new ToolStripMenuItem(text);
+            i.Click += (s, e) => a();
+            return i;
+        }
+
+        static ToolStripMenuItem Radio(string text, bool on, Action a)
+        {
+            var i = Item(text, a);
+            i.Checked = on;
+            return i;
+        }
+
+        static ToolStripMenuItem Check(string text, bool on, Action a)
+        {
+            return Radio(text, on, a);
+        }
+
+        // ------------------------------------------------------------------ hotkey / autostart
+
+        void RegisterHotkey()
+        {
+            Native.UnregisterHotKey(_hotkeyWindow.Handle, HotkeyId);
+            uint mods, vk;
+            if (!ParseHotkey(_s.Hotkey, out mods, out vk))
+            {
+                Log.Write("hotkey: cannot parse '" + _s.Hotkey + "'");
+                return;
+            }
+            if (!Native.RegisterHotKey(_hotkeyWindow.Handle, HotkeyId, mods | Native.MOD_NOREPEAT, vk))
+                Log.Write("hotkey: " + _s.Hotkey + " is already taken by another app");
+        }
+
+        static bool ParseHotkey(string text, out uint mods, out uint vk)
+        {
+            mods = 0; vk = 0;
+            if (string.IsNullOrEmpty(text)) return false;
+            foreach (var raw in text.Split('+'))
+            {
+                string p = raw.Trim();
+                switch (p.ToLowerInvariant())
+                {
+                    case "ctrl": case "control": mods |= Native.MOD_CONTROL; break;
+                    case "alt": mods |= Native.MOD_ALT; break;
+                    case "shift": mods |= Native.MOD_SHIFT; break;
+                    case "win": mods |= Native.MOD_WIN; break;
+                    default:
+                        Keys k;
+                        if (!Enum.TryParse(p, true, out k)) return false;
+                        vk = (uint)k;
+                        break;
+                }
+            }
+            return vk != 0;
+        }
+
+        static bool IsAutostart()
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
+                return k != null && k.GetValue("PhoneCorner") != null;
+        }
+
+        static void ToggleAutostart()
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+            {
+                if (k.GetValue("PhoneCorner") != null) k.DeleteValue("PhoneCorner");
+                else k.SetValue("PhoneCorner", "\"" + Application.ExecutablePath + "\"");
+            }
+        }
+
+        void ExitApp()
+        {
+            StopMode();
+            Native.UnregisterHotKey(_hotkeyWindow.Handle, HotkeyId);
+            _hotkeyWindow.DestroyHandle();
+            _tray.Visible = false;
+            _tray.Dispose();
+            ExitThread();
+        }
+
+        static Icon MakeIcon()
+        {
+            using (var bmp = new Bitmap(32, 32))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var body = RoundRect(new RectangleF(8, 1, 16, 30), 4))
+                    using (var screen = RoundRect(new RectangleF(10, 4, 12, 22), 2))
+                    {
+                        g.FillPath(new SolidBrush(Color.FromArgb(255, 32, 38, 46)), body);
+                        g.FillPath(new SolidBrush(Color.FromArgb(255, 86, 180, 255)), screen);
+                        g.DrawPath(new Pen(Color.FromArgb(255, 210, 220, 230), 1.2f), body);
+                    }
+                }
+                return Icon.FromHandle(bmp.GetHicon());
+            }
+        }
+
+        internal static GraphicsPath RoundRect(RectangleF r, float radius)
+        {
+            var p = new GraphicsPath();
+            float d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        sealed class HotkeyWindow : NativeWindow
+        {
+            readonly Action _onHotkey;
+
+            public HotkeyWindow(Action onHotkey)
+            {
+                _onHotkey = onHotkey;
+                CreateHandle(new CreateParams());
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == Native.WM_HOTKEY) _onHotkey();
+                base.WndProc(ref m);
+            }
+        }
+    }
+}
