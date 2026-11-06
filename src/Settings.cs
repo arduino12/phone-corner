@@ -91,6 +91,10 @@ namespace PhoneCorner
         public string KvmInputSpace { get; set; }
         /// <summary>Relative (trackpad) mode: cursor counts per window pixel.</summary>
         public double KvmRelativeGain { get; set; }
+        /// <summary>Play what the phone sends to the KVM's USB headset (needs the KVM audio firmware).</summary>
+        public bool KvmAudioOut { get; set; }
+        /// <summary>Let the phone use the laptop microphone through the KVM's USB headset; opened only while the phone records.</summary>
+        public bool KvmMic { get; set; }
         /// <summary>SHA-1 of the KVM's self-signed certificate, pinned on first connect.</summary>
         public string KvmCertThumbprint { get; set; }
 
@@ -132,6 +136,8 @@ namespace PhoneCorner
             KvmInputSpace = "phone";
             KvmRelativeGain = 3.0;
             KvmCertThumbprint = "";
+            KvmAudioOut = true;
+            KvmMic = true;
         }
 
         public static string FilePath

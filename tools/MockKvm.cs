@@ -1,4 +1,4 @@
-// A fake ESPKVM for testing Phone Corner without hardware.
+﻿// A fake ESPKVM for testing Phone Corner without hardware.
 // Serves the ESPKVM wire protocol (login cookie, MJPEG /stream, binary /ws input, /api/v1/video/status)
 // over plain HTTP. The "phone" is drawn pillar-boxed in a 1920x1080 frame, like Samsung screen
 // mirroring, and the last absolute pointer position is drawn as a red dot (filled while pressed),
@@ -63,6 +63,7 @@ static class MockKvm
             else if (path == "/api/v1/video/status")
                 Json(ctx, "{\"fps\":30,\"frames\":123,\"frameAgeMs\":12,\"lagMs\":{\"wait\":5,\"send\":3,\"total\":42,\"totalMax\":60}}");
             else if (path == "/ws" && ctx.Request.IsWebSocketRequest) Ws(ctx).Wait();
+            else if (path == "/uac" && ctx.Request.IsWebSocketRequest) Uac(ctx).Wait();
             else { ctx.Response.StatusCode = 404; ctx.Response.Close(); }
         }
         catch (Exception ex)
@@ -144,6 +145,45 @@ static class MockKvm
                 if (wait > 0) Thread.Sleep((int)wait);
             }
         }
+    }
+
+    /// <summary>USB-headset bridge: says the phone plays and records, streams a 440 Hz tone, measures the mic.</summary>
+    static async Task Uac(HttpListenerContext ctx)
+    {
+        var wsc = await ctx.AcceptWebSocketAsync(null);
+        var ws = wsc.WebSocket;
+        var buf = new byte[8192];
+        var r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+        Log("  uac: subscribe 0x" + buf[0].ToString("X2"));
+        await ws.SendAsync(new ArraySegment<byte>(new byte[] { 0x12, 3 }), WebSocketMessageType.Binary, true, CancellationToken.None);
+        var tone = Task.Run(async () =>
+        {
+            double ph = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (long n = 0; ws.State == WebSocketState.Open; n++)
+            {
+                var f = new byte[1 + 480 * 4];
+                f[0] = 0x10;
+                for (int i = 0; i < 480; i++)
+                {
+                    short v = (short)(Math.Sin(ph) * 300); ph += 2 * Math.PI * 440 / 48000;
+                    f[1 + i * 4] = (byte)v; f[2 + i * 4] = (byte)(v >> 8); f[3 + i * 4] = (byte)v; f[4 + i * 4] = (byte)(v >> 8);
+                }
+                try { await ws.SendAsync(new ArraySegment<byte>(f), WebSocketMessageType.Binary, true, CancellationToken.None); } catch (Exception) { break; }
+                long due = (n + 1) * 10 - sw.ElapsedMilliseconds;
+                if (due > 0) await Task.Delay((int)due);
+            }
+        });
+        long frames = 0; double sumSq = 0; long samples = 0;
+        while (ws.State == WebSocketState.Open)
+        {
+            r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
+            if (r.MessageType == WebSocketMessageType.Close) break;
+            if (buf[0] != 0x11) continue;
+            for (int i = 1; i + 1 < r.Count; i += 2) { short v = (short)(buf[i] | buf[i + 1] << 8); sumSq += v * (double)v; samples++; }
+            if (++frames % 100 == 0) { Log(string.Format("  uac: mic frames={0} bytes/frame={1} rms={2:0}", frames, r.Count - 1, Math.Sqrt(sumSq / Math.Max(1, samples)))); sumSq = 0; samples = 0; }
+        }
+        await tone;
     }
 
     static async Task Ws(HttpListenerContext ctx)

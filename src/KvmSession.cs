@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -38,7 +38,7 @@ namespace PhoneCorner
         string _cropKind = "", _pendingKind = "";
 
         // ---- stats ----
-        volatile string _status = "Starting…";
+        volatile string _status = "Startingâ€¦";
         volatile string _deviceStats;
         int _framesThisSecond;
         long _bytesThisSecond;
@@ -64,12 +64,14 @@ namespace PhoneCorner
                 var sb = new StringBuilder();
                 Size src;
                 lock (_geo) src = _src;
-                if (!src.IsEmpty) sb.Append(src.Width + "×" + src.Height + " · ");
-                sb.AppendFormat("{0:0} fps · {1:0.0} Mb/s\ndecode {2:0} ms", _fps, _mbps, _decodeMs);
+                if (!src.IsEmpty) sb.Append(src.Width + "Ã—" + src.Height + " Â· ");
+                sb.AppendFormat("{0:0} fps Â· {1:0.0} Mb/s\ndecode {2:0} ms", _fps, _mbps, _decodeMs);
                 var ch = _channel;
-                if (ch != null && ch.RttMs >= 0) sb.Append(" · input rtt " + ch.RttMs + " ms");
+                if (ch != null && ch.RttMs >= 0) sb.Append(" Â· input rtt " + ch.RttMs + " ms");
                 string d = _deviceStats;
                 if (!string.IsNullOrEmpty(d)) sb.Append("\n" + d);
+                string a = AudioLine();
+                if (!string.IsNullOrEmpty(a)) sb.Append("\n" + a);
                 return sb.ToString();
             }
         }
@@ -90,9 +92,11 @@ namespace PhoneCorner
             _video = new Thread(VideoLoop) { IsBackground = true, Name = "kvm-video" };
             _input = new Thread(InputLoop) { IsBackground = true, Name = "kvm-input" };
             _stats = new Thread(StatsLoop) { IsBackground = true, Name = "kvm-stats" };
+            _audio = new Thread(AudioLoop) { IsBackground = true, Name = "kvm-audio" };
             _video.Start();
             _input.Start();
             _stats.Start();
+            _audio.Start();
         }
 
         public void SetOutputSize(Size s)
@@ -109,7 +113,7 @@ namespace PhoneCorner
             {
                 try
                 {
-                    SetStatus("Connecting to " + _p.Name + " at " + _s.KvmUrl + "…");
+                    SetStatus("Connecting to " + _p.Name + " at " + _s.KvmUrl + "â€¦");
                     _p.Login();
                     _loggedIn.Set();
                     var req = _p.StreamRequest();
@@ -119,7 +123,7 @@ namespace PhoneCorner
                         SetStatus("Connected to " + _p.Name);
                         ReadMjpeg(resp, ct);
                     }
-                    if (!ct.IsCancellationRequested) SetStatus("Video stream ended — reconnecting…");
+                    if (!ct.IsCancellationRequested) SetStatus("Video stream ended â€” reconnectingâ€¦");
                 }
                 catch (KvmException ex)
                 {
@@ -132,7 +136,7 @@ namespace PhoneCorner
                     if (ct.IsCancellationRequested) break;
                     var r = ex.Response as HttpWebResponse;
                     if (r != null && (int)r.StatusCode == 409)
-                        SetStatus(_p.Name + " is streaming H.264 — set its video codec to MJPEG");
+                        SetStatus(_p.Name + " is streaming H.264 â€” set its video codec to MJPEG");
                     else if (r != null && ((int)r.StatusCode == 401 || (int)r.StatusCode == 403))
                         SetStatus(_p.Name + " refused the video stream (login?)");
                     else
@@ -387,7 +391,7 @@ namespace PhoneCorner
             }
             if (changed)
             {
-                Log.Write("kvm: picture " + W + "x" + H + ", phone looks " + kind + " → crop " + crop);
+                Log.Write("kvm: picture " + W + "x" + H + ", phone looks " + kind + " â†’ crop " + crop);
                 var h = ContentAspectChanged;
                 if (h != null) h(crop.Width / (double)crop.Height);
             }
@@ -434,6 +438,54 @@ namespace PhoneCorner
                 }
                 ct.WaitHandle.WaitOne(2000);
             }
+        }
+
+        Thread _audio;
+        volatile AudioChannel _audioCh;
+
+        /// <summary>USB-headset audio both ways, when the KVM firmware has it (404 = stock firmware: stop trying).</summary>
+        void AudioLoop()
+        {
+            var ct = _cts.Token;
+            if (_p.AudioUri == null) return;
+            while (!ct.IsCancellationRequested)
+            {
+                if (WaitHandle.WaitAny(new[] { _loggedIn, ct.WaitHandle }) != 0) break;
+                if (!_s.KvmAudioOut && !_s.KvmMic) { ct.WaitHandle.WaitOne(3000); continue; }
+                var ch = new AudioChannel(_p, _s);
+                _audioCh = ch;
+                try
+                {
+                    ch.Run(ct);
+                }
+                catch (Exception ex)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    string msg = (ex is AggregateException ? ex.GetBaseException() : ex).Message;
+                    if (msg.Contains("404") || msg.Contains("Not Found"))
+                    {
+                        Log.Write("audio: this KVM firmware has no USB audio (/uac)");
+                        _audioCh = null;
+                        ch.Dispose();
+                        return;
+                    }
+                    Log.Write("audio: " + msg);
+                }
+                finally
+                {
+                    _audioCh = null;
+                    ch.Dispose();
+                }
+                ct.WaitHandle.WaitOne(3000);
+            }
+        }
+
+        string AudioLine()
+        {
+            var a = _audioCh;
+            if (a == null) return null;
+            int f = a.Flags;
+            return "audio: phone " + ((f & 1) != 0 ? "playing" : "idle") + ((f & 2) != 0 ? " Â· mic on" : "");
         }
 
         void StatsLoop()
@@ -491,6 +543,8 @@ namespace PhoneCorner
             if (r != null) try { r.Abort(); } catch (Exception) { }
             var ch = _channel;
             if (ch != null) ch.Dispose();
+            var ac = _audioCh;
+            if (ac != null) ac.Dispose();
             if (_video != null) _video.Join(2000);
             if (_input != null) _input.Join(2000);
         }

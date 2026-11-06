@@ -60,6 +60,9 @@ namespace PhoneCorner
         /// </summary>
         public virtual byte[] Touch(IList<TouchContact> contacts) { return null; }
 
+        /// <summary>WebSocket of the KVM's USB audio (UAC2 headset) bridge, or null when there is none.</summary>
+        public virtual Uri AudioUri { get { return null; } }
+
         /// <summary>Handle a non-pong message from the device; returns a status line or null.</summary>
         public virtual string OnMessage(byte[] m, int len) { return null; }
         /// <summary>Extra numbers from the device for the stats overlay, or null.</summary>
@@ -157,6 +160,8 @@ namespace PhoneCorner
         }
 
         public override Uri WsUri { get { return new Uri(WsBase, "ws"); } }
+
+        public override Uri AudioUri { get { return new Uri(WsBase, "uac"); } }
 
         public override void ConfigureWs(ClientWebSocket ws)
         {
