@@ -133,11 +133,13 @@ namespace PhoneCorner
 
         void OnMic(byte[] pcm, int len)
         {
-            // A muted or blocked laptop microphone delivers digital silence; say so instead of
-            // leaving the phone's caller wondering.
+            // A muted laptop microphone, or one Windows' privacy settings block, delivers exact
+            // zeros; say so instead of leaving the phone's caller wondering. Noise-suppressing
+            // arrays (Intel Smart Sound and the like) gate a quiet room down to a sample or two,
+            // which is not that.
             int peak = 0;
             for (int i = 0; i + 1 < len; i += 2) { int v = Math.Abs((short)(pcm[i] | pcm[i + 1] << 8)); if (v > peak) peak = v; }
-            if (peak < 16) { if (++_quietFrames == 300) { MicSilent = true; Log.Write("audio: the laptop microphone sends silence (muted, or the wrong input device?)"); } }
+            if (peak == 0) { if (++_quietFrames == 300) { MicSilent = true; Log.Write("audio: the laptop microphone sends digital silence (muted, or blocked in Windows' privacy settings?)"); } }
             else { _quietFrames = 0; MicSilent = false; }
 
             var msg = new byte[len + 1];

@@ -163,16 +163,24 @@ KVM's USB port: Digitizer / Touch Screen, bound by Linux hid-multitouch, with `I
   - mic: 48 kHz mono
 - It is off by default. Phone Corner turns it on (`usb_audio`) while "Play the phone's sound" or
   "Microphone" is enabled, and bridges it over `wss://<kvm>/uac`.
-- Status on the S24, firmware branch commit 9f3bae2 (the mic endpoint is driven from the SOF
-  interrupt), both directions work:
-  - **Phone → laptop:** an MP3 in Chrome played on the laptop (about 676k non-zero samples
-    counted by the KVM).
+- Status on the S24, firmware branch commit 199e1e0 (each mic packet is armed as the previous one
+  completes), both directions work:
+  - **Phone → laptop:** an MP3 in Chrome played on the laptop.
   - **Laptop → phone:** a 1 kHz test tone (`KvmMicTestTone`) recorded on the phone through its USB
-    mic at level 14,857, around 1 kHz. The KVM sent 7,065 packets and missed 88.
+    mic, about 992 packets/s (every host poll served). 20-second recordings had at most a couple of
+    2–9 ms blips.
+  - **Repeated recordings:** 20+ start/stop cycles in a row, across the mic, voice-communication,
+    voice-recognition, unprocessed and camcorder sources, with the speaker starting and stopping
+    meanwhile. Each opened and closed in under 0.15 s.
+  - **Earlier firmware (before 4261c23):** TinyUSB's 16-event queue overflowed while the mic
+    streamed. It dropped a SETUP, and the KVM never answered a control request again. The phone's
+    audio service hung and was killed, which made WhatsApp voice notes freeze.
 - "Microphone" in the tray menu sets `usb_audio_mic`:
   - Off: the headset is speaker-only, and the phone keeps its own mic for calls.
   - On: the phone records from the laptop mic. The laptop mic opens only while the phone records.
-- If the laptop mic is muted, the overlay says "the laptop mic is SILENT".
+- If the laptop mic is muted, or blocked in Windows' privacy settings, the overlay says "the laptop
+  mic is SILENT". That needs exact digital zeros. Noise-suppressing arrays such as Intel Smart Sound
+  gate a quiet room down to a sample or two, which is normal and does not trigger it.
 
 **Sound from the phone over HDMI I2S (stock ESPKVM firmware):**
 
