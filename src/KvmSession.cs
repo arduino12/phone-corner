@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -38,7 +38,7 @@ namespace PhoneCorner
         string _cropKind = "", _pendingKind = "";
 
         // ---- stats ----
-        volatile string _status = "Startingâ€¦";
+        volatile string _status = "Starting…";
         volatile string _deviceStats;
         int _framesThisSecond;
         long _bytesThisSecond;
@@ -64,10 +64,10 @@ namespace PhoneCorner
                 var sb = new StringBuilder();
                 Size src;
                 lock (_geo) src = _src;
-                if (!src.IsEmpty) sb.Append(src.Width + "Ã—" + src.Height + " Â· ");
-                sb.AppendFormat("{0:0} fps Â· {1:0.0} Mb/s\ndecode {2:0} ms", _fps, _mbps, _decodeMs);
+                if (!src.IsEmpty) sb.Append(src.Width + "×" + src.Height + " · ");
+                sb.AppendFormat("{0:0} fps · {1:0.0} Mb/s\ndecode {2:0} ms", _fps, _mbps, _decodeMs);
                 var ch = _channel;
-                if (ch != null && ch.RttMs >= 0) sb.Append(" Â· input rtt " + ch.RttMs + " ms");
+                if (ch != null && ch.RttMs >= 0) sb.Append(" · input rtt " + ch.RttMs + " ms");
                 string d = _deviceStats;
                 if (!string.IsNullOrEmpty(d)) sb.Append("\n" + d);
                 string a = AudioLine();
@@ -113,7 +113,7 @@ namespace PhoneCorner
             {
                 try
                 {
-                    SetStatus("Connecting to " + _p.Name + " at " + _s.KvmUrl + "â€¦");
+                    SetStatus("Connecting to " + _p.Name + " at " + _s.KvmUrl + "…");
                     _p.Login();
                     _loggedIn.Set();
                     var req = _p.StreamRequest();
@@ -123,7 +123,7 @@ namespace PhoneCorner
                         SetStatus("Connected to " + _p.Name);
                         ReadMjpeg(resp, ct);
                     }
-                    if (!ct.IsCancellationRequested) SetStatus("Video stream ended â€” reconnectingâ€¦");
+                    if (!ct.IsCancellationRequested) SetStatus("Video stream ended — reconnecting…");
                 }
                 catch (KvmException ex)
                 {
@@ -136,7 +136,7 @@ namespace PhoneCorner
                     if (ct.IsCancellationRequested) break;
                     var r = ex.Response as HttpWebResponse;
                     if (r != null && (int)r.StatusCode == 409)
-                        SetStatus(_p.Name + " is streaming H.264 â€” set its video codec to MJPEG");
+                        SetStatus(_p.Name + " is streaming H.264 — set its video codec to MJPEG");
                     else if (r != null && ((int)r.StatusCode == 401 || (int)r.StatusCode == 403))
                         SetStatus(_p.Name + " refused the video stream (login?)");
                     else
@@ -391,7 +391,7 @@ namespace PhoneCorner
             }
             if (changed)
             {
-                Log.Write("kvm: picture " + W + "x" + H + ", phone looks " + kind + " â†’ crop " + crop);
+                Log.Write("kvm: picture " + W + "x" + H + ", phone looks " + kind + " → crop " + crop);
                 var h = ContentAspectChanged;
                 if (h != null) h(crop.Width / (double)crop.Height);
             }
@@ -485,7 +485,7 @@ namespace PhoneCorner
             var a = _audioCh;
             if (a == null) return null;
             int f = a.Flags;
-            return "audio: phone " + ((f & 1) != 0 ? "playing" : "idle") + ((f & 2) != 0 ? " Â· mic on" : "");
+            return "audio: phone " + ((f & 1) != 0 ? "playing" : "idle") + ((f & 2) != 0 ? " · mic on" : "");
         }
 
         void StatsLoop()
