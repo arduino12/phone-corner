@@ -10,12 +10,21 @@ Two ways to connect:
 | **ADB** (default) | Developer options → USB debugging (once) | [scrcpy](https://github.com/Genymobile/scrcpy), H.264, up to 60 fps | Real multi-touch | Lowest (~35–70 ms) |
 | **KVM** | Nothing (no developer mode) | ESPKVM / PiKVM HDMI capture, MJPEG | USB mouse (the phone sees a mouse, not a finger) | Higher; see the stats overlay |
 
+## Download
+
+The [Releases page](https://github.com/arduino12/phone-corner/releases) has:
+
+- `PhoneCorner.exe`: the app. It needs .NET Framework 4.8, which ships with Windows 10 and 11.
+- The patched ESPKVM firmware for KVM mode (real touchscreen, USB headset), for the Waveshare
+  ESP32-P4-ETH. See [KVM mode](#kvm-mode-no-developer-mode).
+
 ## Run
 
 1. Install scrcpy once: `winget install --exact Genymobile.scrcpy`
-2. Build: `powershell -ExecutionPolicy Bypass -File build.ps1` (uses the C# compiler that ships with
+2. Download `PhoneCorner.exe` from the Releases page, or build it:
+   `powershell -ExecutionPolicy Bypass -File build.ps1` (uses the C# compiler that ships with
    Windows; no SDK needed). Output: `bin\PhoneCorner.exe`.
-3. Plug the phone in by USB with USB debugging on, then start `bin\PhoneCorner.exe`.
+3. Plug the phone in by USB with USB debugging on, then start `PhoneCorner.exe`.
 
 While connected over USB, the app switches the phone's adb to Wi-Fi as well (port 5555), so you
 can unplug the cable afterwards. If the phone reboots you need the cable once more, or pair it under
@@ -110,8 +119,10 @@ How it works:
 
 **Touch with the patched ESPKVM firmware (recommended):**
 
-The `phone-touch-mic` branch of [espkvm](../espkvm) adds a real 5-finger HID touchscreen to the
-KVM's USB port: Digitizer / Touch Screen, bound by Linux hid-multitouch, with `INPUT_PROP_DIRECT`.
+The patched firmware on the [Releases page](https://github.com/arduino12/phone-corner/releases)
+(a fork of [espkvm/espkvm](https://github.com/espkvm/espkvm) v.0.76.0, branch `phone-touch-mic`)
+adds a real 5-finger HID touchscreen to the KVM's USB port: Digitizer / Touch Screen, bound by Linux
+hid-multitouch, with `INPUT_PROP_DIRECT`.
 
 - **Pointer: real touchscreen** sends every finger as a full frame on `/ws` opcode `0x0A`:
   `n`, then `n` × {id, flags (bit0 = touching), x u16, y u16} in 0..32767.
