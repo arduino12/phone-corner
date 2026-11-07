@@ -120,7 +120,9 @@ How it works:
 **Touch with the patched ESPKVM firmware (recommended):**
 
 The patched firmware on the [Releases page](https://github.com/arduino12/phone-corner/releases)
-(a fork of [espkvm/espkvm](https://github.com/espkvm/espkvm) v.0.76.0, branch `phone-touch-mic`)
+(source: branch [`phone-touch-mic`](https://github.com/arduino12/espkvm/tree/phone-touch-mic) of
+[arduino12/espkvm](https://github.com/arduino12/espkvm), a fork of
+[espkvm/espkvm](https://github.com/espkvm/espkvm) v.0.76.0)
 adds a real 5-finger HID touchscreen to the KVM's USB port: Digitizer / Touch Screen, bound by Linux
 hid-multitouch, with `INPUT_PROP_DIRECT`.
 
