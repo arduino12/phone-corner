@@ -60,7 +60,7 @@ namespace PhoneCorner
         public string WmRestore { get; set; }
 
         // ---- KVM ----
-        /// <summary>"espkvm" or "pikvm".</summary>
+        /// <summary>"espkvm", "pikvm" or "picokvm" (Luckfox PicoKVM / JetKVM: WebRTC in a WebView2).</summary>
         public string KvmType { get; set; }
         /// <summary>Base URL, e.g. https://192.168.1.50</summary>
         public string KvmUrl { get; set; }

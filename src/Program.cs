@@ -98,11 +98,17 @@ namespace PhoneCorner
 
         // ------------------------------------------------------------------ mode lifecycle
 
+        /// <summary>PicoKVM / JetKVM-style devices stream WebRTC only and run in a WebView2.</summary>
+        static bool IsPico(Settings s)
+        {
+            return string.Equals(s.KvmType, "picokvm", StringComparison.OrdinalIgnoreCase);
+        }
+
         void StartMode()
         {
             StopMode();
             if (string.Equals(_s.Mode, "kvm", StringComparison.OrdinalIgnoreCase))
-                _mode = new KvmMode(_s);
+                _mode = IsPico(_s) ? (IPhoneMode)new PicoKvmMode(_s) : new KvmMode(_s);
             else
                 _mode = new ScrcpyMode(_s);
             _mode.StatusChanged += () =>
@@ -247,8 +253,9 @@ namespace PhoneCorner
             m.Items.Add(adb);
 
             var kvm = new ToolStripMenuItem("KVM options");
-            kvm.DropDownItems.Add(Radio("ESPKVM", _s.KvmType != "pikvm", () => ChangeAndSave(() => _s.KvmType = "espkvm", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(Radio("ESPKVM", _s.KvmType != "pikvm" && !IsPico(_s), () => ChangeAndSave(() => _s.KvmType = "espkvm", _s.Mode == "kvm")));
             kvm.DropDownItems.Add(Radio("PiKVM", _s.KvmType == "pikvm", () => ChangeAndSave(() => _s.KvmType = "pikvm", _s.Mode == "kvm")));
+            kvm.DropDownItems.Add(Radio("PicoKVM / JetKVM (WebRTC, real touchscreen)", IsPico(_s), () => ChangeAndSave(() => _s.KvmType = "picokvm", _s.Mode == "kvm")));
             kvm.DropDownItems.Add(new ToolStripSeparator());
             kvm.DropDownItems.Add(Radio("Pointer: real touchscreen, multi-touch (ESPKVM touch firmware)", _s.KvmPointer == "touchscreen", () => ChangeAndSave(() => _s.KvmPointer = "touchscreen", false)));
             kvm.DropDownItems.Add(Radio("Pointer: tap where you touch via mouse (stock KVM firmware)", _s.KvmPointer == "touch", () => ChangeAndSave(() => _s.KvmPointer = "touch", false)));

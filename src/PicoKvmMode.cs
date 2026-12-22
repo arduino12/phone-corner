@@ -1,0 +1,414 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace PhoneCorner
+{
+    /// <summary>
+    /// KVM mode for Luckfox PicoKVM / JetKVM-style devices. They only send H.264 over WebRTC, so the
+    /// device's own web page runs in a WebView2 (Edge) control: it decodes the video and turns
+    /// touches into the device's USB touchscreen. A script injected into the page hides everything
+    /// except the video and crops it to the phone.
+    /// Set the device's input mode to "Touch Screen" once, in its web interface.
+    /// </summary>
+    internal sealed class PicoKvmMode : IPhoneMode
+    {
+        readonly Settings _s;
+        readonly Timer _redock = new Timer { Interval = 1000 };
+        PicoWindow _win;
+        WebView2 _web;
+        double _aspect;
+        Size _cropPx = Size.Empty;
+        bool _hidden, _dragging;
+        string _status = "Starting…";
+        double _fps;
+
+        public event Action StatusChanged;
+
+        public PicoKvmMode(Settings s)
+        {
+            _s = s;
+            _aspect = s.KvmPhoneAspect > 0 ? s.KvmPhoneAspect : 1080.0 / 2340.0;
+            _redock.Tick += (o, e) => Place();
+        }
+
+        public string Name { get { return "KVM (PicoKVM)"; } }
+
+        public string Status
+        {
+            get { return _fps > 0 ? _status + " · " + Math.Round(_fps) + " fps" : _status; }
+        }
+
+        public void Start()
+        {
+            _win = new PicoWindow();
+            _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.Black };
+            _win.Controls.Add(_web);
+            _win.Show();
+            Place();
+            _redock.Start();
+            Init();
+        }
+
+        Uri KvmUri()
+        {
+            string url = (_s.KvmUrl ?? "").Trim();
+            if (url.Length == 0) return null;
+            if (!url.Contains("://")) url = "http://" + url;   // these devices serve plain http by default
+            Uri u;
+            return Uri.TryCreate(url, UriKind.Absolute, out u) ? u : null;
+        }
+
+        async void Init()
+        {
+            Uri uri = KvmUri();
+            if (uri == null)
+            {
+                SetStatus("Set KvmUrl in settings (e.g. http://192.168.1.50)");
+                return;
+            }
+            try
+            {
+                string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                           "PhoneCorner", "WebView2");
+                // The stream has to start without a click, sound included.
+                var opts = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+                var env = await CoreWebView2Environment.CreateAsync(null, data, opts);
+                await _web.EnsureCoreWebView2Async(env);
+                if (_win == null || _win.IsDisposed) return;
+
+                var core = _web.CoreWebView2;
+                var st = core.Settings;
+                st.AreDefaultContextMenusEnabled = false;   // press-and-hold must reach the phone
+                st.IsStatusBarEnabled = false;
+                st.IsZoomControlEnabled = false;
+                st.IsPinchZoomEnabled = false;              // pinch goes to the phone, not to the page
+                st.IsSwipeNavigationEnabled = false;
+                st.AreBrowserAcceleratorKeysEnabled = false; // F5, Ctrl+R etc. go to the phone
+                st.IsPasswordAutosaveEnabled = false;
+                st.IsGeneralAutofillEnabled = false;
+
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(Script());
+                core.WebMessageReceived += OnMessage;
+                core.NavigationCompleted += (o, e) =>
+                {
+                    if (!e.IsSuccess) SetStatus("Cannot open " + uri.Host + " (" + e.WebErrorStatus + ")");
+                    else if (_fps <= 0) SetStatus("Waiting for video from " + uri.Host);
+                };
+                core.ProcessFailed += (o, e) =>
+                {
+                    Log.Write("picokvm: WebView2 process failed: " + e.ProcessFailedKind);
+                    SetStatus("WebView2 stopped (" + e.ProcessFailedKind + "); use Reconnect");
+                };
+                SetStatus("Connecting to " + uri.Host);
+                core.Navigate(uri.ToString());
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                SetStatus("The WebView2 runtime is missing (install Microsoft Edge WebView2)");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("picokvm: " + ex);
+                SetStatus("WebView2: " + ex.Message);
+            }
+        }
+
+        string Script()
+        {
+            return PageScript
+                .Replace("__AUTOCROP__", _s.KvmAutoCrop ? "true" : "false")
+                .Replace("__STATS__", _s.ShowStats ? "true" : "false")
+                .Replace("__ASPECT__", _aspect.ToString("0.#####", CultureInfo.InvariantCulture));
+        }
+
+        void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                var m = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(e.TryGetWebMessageAsString());
+                string t = Convert.ToString(m["t"]);
+                if (t == "crop")
+                {
+                    int w = Convert.ToInt32(m["w"]), h = Convert.ToInt32(m["h"]);
+                    if (w < 16 || h < 16) return;
+                    _cropPx = new Size(w, h);
+                    _aspect = (double)w / h;
+                    Log.Write("picokvm: phone area " + w + "x" + h + " of " + m["vw"] + "x" + m["vh"]);
+                    Place();
+                }
+                else if (t == "stats")
+                {
+                    _fps = Convert.ToDouble(m["fps"], CultureInfo.InvariantCulture);
+                    SetStatus(_fps > 0 ? "Connected" : "Waiting for video");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("picokvm: bad page message: " + ex.Message);
+            }
+        }
+
+        void SetStatus(string s)
+        {
+            _status = s;
+            var h = StatusChanged;
+            if (h != null) h();
+        }
+
+        public bool IsHidden { get { return _hidden; } }
+
+        public Rectangle CurrentRect
+        {
+            get { return _win == null || _win.IsDisposed || _hidden ? Rectangle.Empty : _win.Bounds; }
+        }
+
+        public void SetDragging(bool dragging) { _dragging = dragging; }
+
+        public void MoveTo(Point p)
+        {
+            if (_win == null || _win.IsDisposed) return;
+            Native.SetWindowPos(_win.Handle, Native.HWND_TOPMOST, p.X, p.Y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+
+        void Place()
+        {
+            if (_win == null || _win.IsDisposed || _hidden || _dragging) return;
+            Rectangle r = Placement.Compute(_s, _aspect, _cropPx);
+            if (_win.Bounds != r)
+            {
+                Native.SetWindowPos(_win.Handle, Native.HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, Native.SWP_NOACTIVATE);
+                Placement.Shape(_win.Handle, _s, r.Size);
+            }
+        }
+
+        public void ToggleVisible()
+        {
+            if (_win == null) return;
+            _hidden = !_hidden;
+            if (_hidden) _win.Hide();
+            else
+            {
+                Native.ShowWindow(_win.Handle, Native.SW_SHOWNOACTIVATE);
+                Place();
+            }
+        }
+
+        public void Reconnect()
+        {
+            _fps = 0;
+            if (_web != null && _web.CoreWebView2 != null)
+            {
+                Uri uri = KvmUri();
+                if (uri != null) _web.CoreWebView2.Navigate(uri.ToString());
+            }
+            Place();
+        }
+
+        public void Relayout()
+        {
+            if (_win != null && !_win.IsDisposed)
+            {
+                Rectangle r = Placement.Compute(_s, _aspect, _cropPx);
+                Placement.Shape(_win.Handle, _s, r.Size);
+            }
+            Place();
+        }
+
+        public void Dispose()
+        {
+            _redock.Stop();
+            _redock.Dispose();
+            if (_web != null) _web.Dispose();
+            _web = null;
+            if (_win != null) _win.Dispose();
+            _win = null;
+        }
+
+        /// <summary>Borderless, always on top, kept out of the taskbar and Alt+Tab.</summary>
+        sealed class PicoWindow : Form
+        {
+            public PicoWindow()
+            {
+                Text = "PhoneCorner KVM";
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                TopMost = true;
+                StartPosition = FormStartPosition.Manual;
+                BackColor = Color.Black;
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    // Not WS_EX_NOACTIVATE: the window takes focus when touched, so typing goes to the phone.
+                    var cp = base.CreateParams;
+                    cp.ExStyle |= (int)Native.WS_EX_TOOLWINDOW;
+                    return cp;
+                }
+            }
+        }
+
+        // Runs in the KVM's page. Until the video plays, the page is left alone so its own login or
+        // error screens stay usable. Then everything but the video is covered, the video is scaled
+        // so the phone fills the window, and the phone's area and frame rate are reported back.
+        const string PageScript = @"
+(function () {
+  if (window.__phoneCorner) return;
+  window.__phoneCorner = true;
+  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__ };
+  var video = null, crop = null, sentCrop = '', frames = 0, fps = 0, lastFpsAt = 0;
+  var shrinkRun = 0, lastCand = null, deadTicks = 0, tick = 0, counting = null;
+  var cv = document.createElement('canvas');
+  cv.width = 480; cv.height = 270;
+  var cx = cv.getContext('2d', { willReadFrequently: true });
+
+  function post(o) { try { window.chrome.webview.postMessage(JSON.stringify(o)); } catch (e) { } }
+
+  var css = document.createElement('style');
+  css.textContent =
+    'html.pc-on, html.pc-on body { overflow: hidden !important; background: #000 !important; touch-action: none !important; }' +
+    'html.pc-on body::before { content: \'\'; position: fixed; inset: 0; background: #000; z-index: 2147483646; }' +
+    'html.pc-on *:has(video) { transform: none !important; filter: none !important; overflow: visible !important; contain: none !important; }' +
+    'html.pc-on video { position: fixed !important; z-index: 2147483647 !important;' +
+    ' left: var(--pc-l) !important; top: var(--pc-t) !important; width: var(--pc-w) !important; height: var(--pc-h) !important;' +
+    ' max-width: none !important; max-height: none !important; min-width: 0 !important; min-height: 0 !important;' +
+    ' object-fit: fill !important; transform: none !important; transition: none !important; animation: none !important;' +
+    ' margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; touch-action: none !important; cursor: default !important; }' +
+    '#pc-stats { position: fixed; left: 6px; top: 6px; z-index: 2147483647; font: 11px Segoe UI, sans-serif; color: #fff;' +
+    ' background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 6px; pointer-events: none; display: none; }' +
+    'html.pc-on #pc-stats.on { display: block; }';
+
+  var statsEl = document.createElement('div');
+  statsEl.id = 'pc-stats';
+
+  function mount() {
+    if (!css.isConnected && document.head) document.head.appendChild(css);
+    if (!statsEl.isConnected && document.body) document.body.appendChild(statsEl);
+  }
+
+  function fallbackCrop() {
+    // A portrait phone centred in the frame.
+    var w = CFG.aspect * video.videoHeight / video.videoWidth;
+    if (!(w > 0) || w >= 1) return [0, 1, 0, 1];
+    return [0.5 - w / 2, 0.5 + w / 2, 0, 1];
+  }
+
+  function detect() {
+    try { cx.drawImage(video, 0, 0, 480, 270); } catch (e) { return null; }
+    var d = cx.getImageData(0, 0, 480, 270).data;
+    var cols = new Uint16Array(480), rows = new Uint16Array(270);
+    for (var y = 0; y < 270; y++) {
+      for (var x = 0; x < 480; x++) {
+        var i = (y * 480 + x) * 4;
+        if (d[i] > 40 || d[i + 1] > 40 || d[i + 2] > 40) { cols[x]++; rows[y]++; }
+      }
+    }
+    var x0 = -1, x1 = -1, y0 = -1, y1 = -1;
+    for (var a = 0; a < 480; a++) if (cols[a] > 5) { if (x0 < 0) x0 = a; x1 = a + 1; }
+    for (var b = 0; b < 270; b++) if (rows[b] > 9) { if (y0 < 0) y0 = b; y1 = b + 1; }
+    if (x0 < 0 || y0 < 0) return null;                 // a black screen says nothing
+    var half;
+    if ((x1 - x0) / 480 < 0.9) {                       // bars left and right: portrait phone
+      half = Math.max(0.5 - x0 / 480, x1 / 480 - 0.5);
+      return [0.5 - half, 0.5 + half, 0, 1];
+    }
+    if ((y1 - y0) / 270 < 0.9) {                       // bars above and below
+      half = Math.max(0.5 - y0 / 270, y1 / 270 - 0.5);
+      return [0, 1, 0.5 - half, 0.5 + half];
+    }
+    return [0, 1, 0, 1];
+  }
+
+  function close(a, b) {
+    for (var i = 0; i < 4; i++) if (Math.abs(a[i] - b[i]) > 0.008) return false;
+    return true;
+  }
+
+  // The picture only grows at once. Dark content at the phone's edges looks like a wider bar,
+  // so a smaller area has to be seen several times in a row before it is believed.
+  function consider(c) {
+    if (!c) return;
+    if (!crop) { crop = c; return; }
+    if (close(c, crop)) { shrinkRun = 0; return; }
+    var grows = c[0] < crop[0] - 0.008 || c[1] > crop[1] + 0.008 || c[2] < crop[2] - 0.008 || c[3] > crop[3] + 0.008;
+    if (grows) {
+      crop = [Math.min(c[0], crop[0]), Math.max(c[1], crop[1]), Math.min(c[2], crop[2]), Math.max(c[3], crop[3])];
+      shrinkRun = 0;
+      return;
+    }
+    shrinkRun = lastCand && close(lastCand, c) ? shrinkRun + 1 : 1;
+    lastCand = c;
+    if (shrinkRun >= 4) { crop = c; shrinkRun = 0; }
+  }
+
+  function layout() {
+    var c = crop || [0, 1, 0, 1];
+    var W = window.innerWidth, H = window.innerHeight;
+    var vw = W / (c[1] - c[0]), vh = H / (c[3] - c[2]);
+    var r = document.documentElement.style;
+    r.setProperty('--pc-w', vw + 'px');
+    r.setProperty('--pc-h', vh + 'px');
+    r.setProperty('--pc-l', (-c[0] * vw) + 'px');
+    r.setProperty('--pc-t', (-c[2] * vh) + 'px');
+    var key = c.join(',') + '/' + video.videoWidth + 'x' + video.videoHeight;
+    if (key !== sentCrop) {
+      sentCrop = key;
+      post({ t: 'crop', w: Math.round((c[1] - c[0]) * video.videoWidth), h: Math.round((c[3] - c[2]) * video.videoHeight),
+             vw: video.videoWidth, vh: video.videoHeight });
+    }
+  }
+
+  function count(v) {
+    if (counting === v || !v.requestVideoFrameCallback) return;
+    counting = v;
+    var cb = function () { frames++; if (counting === v && v.isConnected) v.requestVideoFrameCallback(cb); };
+    v.requestVideoFrameCallback(cb);
+  }
+
+  function step() {
+    tick++;
+    mount();
+    var v = document.querySelector('video');
+    var live = v && v.videoWidth > 0 && v.readyState >= 2;
+    if (!live) {
+      // Give the page back after a few seconds without video, so its own messages show.
+      if (++deadTicks > 6) document.documentElement.classList.remove('pc-on');
+    } else {
+      deadTicks = 0;
+      if (v !== video) { video = v; crop = null; sentCrop = ''; }
+      count(v);
+      if (!CFG.autoCrop) crop = fallbackCrop();
+      else if (tick % 2 === 0 || !crop) consider(detect());
+      if (!crop) crop = fallbackCrop();
+      layout();
+      document.documentElement.classList.add('pc-on');
+    }
+    var now = performance.now();
+    if (now - lastFpsAt >= 1000) {
+      fps = lastFpsAt ? frames * 1000 / (now - lastFpsAt) : 0;
+      frames = 0; lastFpsAt = now;
+      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0 });
+      if (CFG.stats && live) {
+        statsEl.textContent = Math.round(fps) + ' fps  ' + video.videoWidth + '\u00d7' + video.videoHeight;
+        statsEl.classList.add('on');
+      } else statsEl.classList.remove('on');
+    }
+  }
+
+  window.addEventListener('resize', function () { if (video && crop) layout(); });
+  window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
+  setInterval(step, 500);
+})();
+";
+    }
+}

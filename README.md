@@ -218,6 +218,25 @@ hid-multitouch, with `INPUT_PROP_DIRECT`.
 
 The keyboard is not forwarded in KVM mode yet. Use the phone's on-screen keyboard.
 
+### PicoKVM / JetKVM (WebRTC)
+
+Luckfox PicoKVM and JetKVM-style devices send H.264 over WebRTC, not MJPEG. For these, Phone Corner
+shows the device's own web page in a WebView2 (Edge) control, hides everything but the video and
+crops it to the phone. Touches go through the page to the device's USB touchscreen.
+
+1. In the device's web interface, set the mouse input mode to **Touch Screen** (once).
+2. In `phone-corner.json` set `"Mode": "kvm"`, `"KvmType": "picokvm"` and
+   `"KvmUrl": "http://<device address>"`. Or pick *KVM options → PicoKVM / JetKVM* in the tray menu.
+
+Notes:
+
+- Measured on a PicoKVM (app 0.2.0, system 0.1.10) with a phone playing YouTube: 1920×1080,
+  50–60 fps; tap and swipe land where you touch.
+- This mode needs the three DLLs that `build.ps1` copies next to the exe (`lib/webview2`, from
+  Microsoft's WebView2 SDK) and the WebView2 runtime, which Windows 11 includes.
+- If the device has a password, its login page shows in the window; sign in there once.
+- `KvmUser`, `KvmPassword`, `KvmPointer` and the audio options are not used in this mode.
+
 ### Testing without hardware
 
 `tools/MockKvm.cs` is a fake ESPKVM. It has the same login, MJPEG stream and WebSocket input, and it
@@ -243,6 +262,7 @@ Then set `"Mode": "kvm"` and `"KvmUrl": "http://localhost:8765"`.
   and rounded.
 - `src/KvmMode.cs`, `KvmSession.cs`, `KvmWindow.cs`, `KvmProtocol.cs`: video, cropping, touch → HID,
   and the ESPKVM/PiKVM wire formats.
+- `src/PicoKvmMode.cs`: PicoKVM / JetKVM mode (WebView2 and the script injected into the device's page).
 - `src/PhoneToolbar.cs`: drag / minimize / close pill.
 - `src/Placement.cs`: corner placement and rounded corners.
 - `phone-corner.json` (next to the exe): all settings. `phone-corner.log`: diagnostics.
