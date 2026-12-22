@@ -39,6 +39,7 @@ namespace PhoneCorner
         }
 
         DateTime _lastVideo = DateTime.UtcNow, _lastReload = DateTime.UtcNow;
+        bool _linkUp;       // the page still has its connection to the KVM
 
         /// <summary>
         /// After the KVM restarts or drops the session its page can sit on an error screen for
@@ -50,6 +51,9 @@ namespace PhoneCorner
             DateTime now = DateTime.UtcNow;
             if ((now - _lastVideo).TotalSeconds < 12) return;       // _lastVideo: last report of frames from the page
             _fps = 0;
+            // Connected but no frames means the phone sends no picture; reloading would not help
+            // and would only delay the picture when it returns. Reload anyway after a long while.
+            if (_linkUp && (now - _lastVideo).TotalSeconds < 120) return;
             if ((now - _lastReload).TotalSeconds < 20) return;
             _lastReload = now;
             Log.Write("picokvm: no video, reloading");
@@ -205,6 +209,8 @@ namespace PhoneCorner
                 {
                     _fps = Convert.ToDouble(m["fps"], CultureInfo.InvariantCulture);
                     if (_fps > 0) _lastVideo = DateTime.UtcNow;
+                    object link;
+                    _linkUp = m.TryGetValue("link", out link) && link is bool && (bool)link;
                     SetStatus(_fps > 0 ? "Connected" : "Waiting for video");
                 }
             }
@@ -356,7 +362,7 @@ namespace PhoneCorner
   // after a gap, ask the KVM to re-plug its USB side (its own 'reinitializeUsbGadget' call, sent
   // on the page's RPC channel): USB is then the newest output again. The page is reloaded
   // afterwards because the KVM only restarts its audio stream for a new session.
-  var kvmReplugs = false;
+  var kvmReplugs = false, peer = null;
   var rpcChannel = null, rpcId = 900000, totalFrames = 0, seenFrames = 0, stillTicks = 0, replugging = false;
   try {
     var origCreate = RTCPeerConnection.prototype.createDataChannel;
@@ -364,6 +370,11 @@ namespace PhoneCorner
       var ch = origCreate.apply(this, arguments);
       if (label === 'rpc') {
         rpcChannel = ch;
+        peer = this;
+        // Lets the host window send KVM commands (brightness keys and the like).
+        window.__pcRpc = function (method, params) {
+          try { ch.send(JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: method, params: params || {} })); return true; } catch (e) { return false; }
+        };
         // A hive build of the KVM app re-plugs its USB by itself; then this page must not.
         ch.addEventListener('open', function () {
           try { ch.send(JSON.stringify({ jsonrpc: '2.0', id: 899999, method: 'getHiveInfo', params: {} })); } catch (e) { }
@@ -421,11 +432,38 @@ namespace PhoneCorner
     ' margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; touch-action: none !important; cursor: default !important; }' +
     '#pc-stats { position: fixed; z-index: 2147483647; font: 11px Segoe UI, sans-serif; color: #fff; white-space: nowrap;' +
     ' background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 6px; pointer-events: none;' +
-    ' inset: 6px auto auto 50%; transform: translateX(-50%); margin: 0; border: 0; overflow: hidden; }';
+    ' inset: 6px auto auto 50%; transform: translateX(-50%); margin: 0; border: 0; overflow: hidden; }' +
+    // Shown instead of the KVM page's own error screens, which are laid out for a wide window.
+    '#pc-msg { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; border: 0;' +
+    ' padding: 0 18px; box-sizing: border-box; background: #0b0d10; color: #e8eaed; font: 15px Segoe UI, sans-serif;' +
+    ' text-align: center; pointer-events: none; }' +
+    '#pc-msg:popover-open { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }' +
+    '#pc-msg small { color: #9aa0a6; font-size: 12px; line-height: 1.4; }' +
+    '#pc-msg i { width: 34px; height: 56px; border: 2px solid #5f6368; border-radius: 7px; opacity: .8; }';
 
   var statsEl = document.createElement('div');
   statsEl.id = 'pc-stats';
   statsEl.setAttribute('popover', 'manual');   // top layer too, opened after the video so it is above it
+
+  var msgEl = document.createElement('div');
+  msgEl.id = 'pc-msg';
+  msgEl.setAttribute('popover', 'manual');
+  msgEl.innerHTML = '<i></i><div>No picture from the phone</div><small>Waiting for it to send its screen.<br>Check that the phone is connected and unlocked.</small>';
+  var idleTicks = 0, idleFrames = -1;
+  // The window reloads this page while there is no picture; start with the message up then.
+  try { if (sessionStorage.getItem('pc-nopic') === '1') idleTicks = 6; } catch (e) { }
+
+  // No frame for three seconds: cover the window with a plain message.
+  function watchPicture() {
+    if (document.visibilityState !== 'visible') { idleTicks = 0; return; }
+    if (totalFrames !== idleFrames && idleFrames !== -1) idleTicks = 0; else idleTicks++;
+    idleFrames = totalFrames;
+    try {
+      var open = msgEl.matches(':popover-open');
+      if (idleTicks >= 6 && !open && msgEl.isConnected) { msgEl.showPopover(); sessionStorage.setItem('pc-nopic', '1'); }
+      else if (idleTicks === 0 && open) { msgEl.hidePopover(); sessionStorage.removeItem('pc-nopic'); }
+    } catch (e) { }
+  }
 
   function showStats(on) {
     try {
@@ -438,6 +476,7 @@ namespace PhoneCorner
   function mount() {
     if (!css.isConnected && document.head) document.head.appendChild(css);
     if (!statsEl.isConnected && document.body) document.body.appendChild(statsEl);
+    if (!msgEl.isConnected && document.body) document.body.appendChild(msgEl);
   }
 
   function fallbackCrop() {
@@ -532,6 +571,7 @@ namespace PhoneCorner
     mount();
     sound();
     watchGap();
+    watchPicture();
     var v = document.querySelector('video');
     var live = v && v.videoWidth > 0 && v.readyState >= 2;
     if (!live) {
@@ -557,7 +597,7 @@ namespace PhoneCorner
     if (now - lastFpsAt >= 1000) {
       fps = lastFpsAt ? frames * 1000 / (now - lastFpsAt) : 0;
       frames = 0; lastFpsAt = now;
-      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0 });
+      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, link: !!(peer && peer.connectionState === 'connected') });
       if (CFG.stats && live) {
         statsEl.textContent = Math.round(fps) + ' fps  ' + video.videoWidth + '\u00d7' + video.videoHeight;
         showStats(true);
