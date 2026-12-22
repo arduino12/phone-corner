@@ -356,12 +356,25 @@ namespace PhoneCorner
   // after a gap, ask the KVM to re-plug its USB side (its own 'reinitializeUsbGadget' call, sent
   // on the page's RPC channel): USB is then the newest output again. The page is reloaded
   // afterwards because the KVM only restarts its audio stream for a new session.
+  var kvmReplugs = false;
   var rpcChannel = null, rpcId = 900000, totalFrames = 0, seenFrames = 0, stillTicks = 0, replugging = false;
   try {
     var origCreate = RTCPeerConnection.prototype.createDataChannel;
     RTCPeerConnection.prototype.createDataChannel = function (label) {
       var ch = origCreate.apply(this, arguments);
-      if (label === 'rpc') rpcChannel = ch;
+      if (label === 'rpc') {
+        rpcChannel = ch;
+        // A hive build of the KVM app re-plugs its USB by itself; then this page must not.
+        ch.addEventListener('open', function () {
+          try { ch.send(JSON.stringify({ jsonrpc: '2.0', id: 899999, method: 'getHiveInfo', params: {} })); } catch (e) { }
+        });
+        ch.addEventListener('message', function (ev) {
+          try {
+            var m = JSON.parse(ev.data);
+            if (m.id === 899999 && m.result && m.result.usbReplugOnVideoReturn) kvmReplugs = true;
+          } catch (e) { }
+        });
+      }
       return ch;
     };
   } catch (e) { }
@@ -385,6 +398,7 @@ namespace PhoneCorner
     seenFrames = totalFrames;
     if (!gapFlag() || !rpcChannel || rpcChannel.readyState !== 'open') return;
     gapFlag(false);
+    if (kvmReplugs) return;
     replugging = true;
     setTimeout(function () {
       try { rpcChannel.send(JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'reinitializeUsbGadget', params: {} })); } catch (e) { }

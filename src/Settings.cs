@@ -109,6 +109,8 @@ namespace PhoneCorner
         public int KvmDoorPort { get; set; }
         /// <summary>Last LED colour sent to the cell, "R,G,B".</summary>
         public string KvmDoorLed { get; set; }
+        /// <summary>The cell light fades in and out instead of staying steady (needs the hive KVM app).</summary>
+        public bool KvmDoorBreathe { get; set; }
 
         public Settings()
         {

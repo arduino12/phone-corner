@@ -75,7 +75,10 @@ namespace PhoneCorner
         /// <summary>Pulses the lock. <paramref name="done"/> gets null on success or the error text.</summary>
         public void Open(Action<string> done) { Send("open", done); }
 
-        public void Led(Color c, Action<string> done) { Send("led " + c.R + " " + c.G + " " + c.B, done); }
+        public void Led(Color c, bool breathe, Action<string> done)
+        {
+            Send("led " + c.R + " " + c.G + " " + c.B + (breathe ? " breathe" : " solid"), done);
+        }
 
         void Send(string cmd, Action<string> done)
         {

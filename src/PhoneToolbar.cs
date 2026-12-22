@@ -178,7 +178,7 @@ namespace PhoneCorner
             s.KvmDoorLed = c.R + "," + c.G + "," + c.B;
             s.Save();
             Invalidate();
-            d.Led(c, err => Ui(() => { if (err != null) Flash("LED failed", true, err); }));
+            d.Led(c, s.KvmDoorBreathe, err => Ui(() => { if (err != null) Flash("LED failed", true, err); }));
         }
 
         void Ui(Action a)
@@ -206,6 +206,14 @@ namespace PhoneCorner
                 menu.Items.Add(new ToolStripMenuItem(names[i], bmp, (o, e) => SetLed(c)));
             }
             menu.Items.Add(new ToolStripSeparator());
+            var breathe = new ToolStripMenuItem("Breathing") { Checked = _settings().KvmDoorBreathe };
+            breathe.Click += (o, e) =>
+            {
+                var st = _settings();
+                st.KvmDoorBreathe = !st.KvmDoorBreathe;
+                SetLed(LedColor(st));
+            };
+            menu.Items.Add(breathe);
             menu.Items.Add(new ToolStripMenuItem("Custom…", null, (o, e) =>
             {
                 using (var dlg = new ColorDialog { Color = LedColor(_settings()), FullOpen = true })
