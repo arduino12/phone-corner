@@ -192,6 +192,15 @@ namespace PhoneCorner
                     Log.Write("picokvm: phone area " + w + "x" + h + " of " + m["vw"] + "x" + m["vh"]);
                     Place();
                 }
+                else if (t == "log")
+                {
+                    Log.Write("picokvm: " + m["m"]);
+                }
+                else if (t == "reload")
+                {
+                    _lastReload = DateTime.UtcNow;
+                    Reconnect();
+                }
                 else if (t == "stats")
                 {
                     _fps = Convert.ToDouble(m["fps"], CultureInfo.InvariantCulture);
@@ -341,6 +350,49 @@ namespace PhoneCorner
 
   function post(o) { try { window.chrome.webview.postMessage(JSON.stringify(o)); } catch (e) { } }
 
+  // ---- sound after the picture comes back ----
+  // The phone plays through the KVM's USB sound card, but when HDMI (re)connects Android moves
+  // its sound to HDMI, the newest output, and the KVM cannot capture that. So when frames return
+  // after a gap, ask the KVM to re-plug its USB side (its own 'reinitializeUsbGadget' call, sent
+  // on the page's RPC channel): USB is then the newest output again. The page is reloaded
+  // afterwards because the KVM only restarts its audio stream for a new session.
+  var rpcChannel = null, rpcId = 900000, totalFrames = 0, seenFrames = 0, stillTicks = 0, replugging = false;
+  try {
+    var origCreate = RTCPeerConnection.prototype.createDataChannel;
+    RTCPeerConnection.prototype.createDataChannel = function (label) {
+      var ch = origCreate.apply(this, arguments);
+      if (label === 'rpc') rpcChannel = ch;
+      return ch;
+    };
+  } catch (e) { }
+
+  function gapFlag(v) {
+    try {
+      if (v === undefined) return sessionStorage.getItem('pc-gap') === '1';
+      if (v) sessionStorage.setItem('pc-gap', '1'); else sessionStorage.removeItem('pc-gap');
+    } catch (e) { }
+    return false;
+  }
+
+  function watchGap() {
+    if (!CFG.audio || replugging) return;
+    if (document.visibilityState !== 'visible') { stillTicks = 0; return; }   // a hidden window gets no frames
+    if (totalFrames === seenFrames) {
+      if (++stillTicks === 4 && seenFrames > 0) gapFlag(true);       // 2 s without a frame
+      return;
+    }
+    stillTicks = 0;
+    seenFrames = totalFrames;
+    if (!gapFlag() || !rpcChannel || rpcChannel.readyState !== 'open') return;
+    gapFlag(false);
+    replugging = true;
+    setTimeout(function () {
+      try { rpcChannel.send(JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'reinitializeUsbGadget', params: {} })); } catch (e) { }
+      post({ t: 'log', m: 'picture came back: re-plugging the KVM USB so the phone sound returns to it' });
+      setTimeout(function () { post({ t: 'reload' }); }, 6000);
+    }, 2500);
+  }
+
   var css = document.createElement('style');
   css.textContent =
     'html.pc-on, html.pc-on body { overflow: hidden !important; background: #000 !important; touch-action: none !important; }' +
@@ -449,7 +501,7 @@ namespace PhoneCorner
   function count(v) {
     if (counting === v || !v.requestVideoFrameCallback) return;
     counting = v;
-    var cb = function () { frames++; if (counting === v && v.isConnected) v.requestVideoFrameCallback(cb); };
+    var cb = function () { frames++; totalFrames++; if (counting === v && v.isConnected) v.requestVideoFrameCallback(cb); };
     v.requestVideoFrameCallback(cb);
   }
 
@@ -465,6 +517,7 @@ namespace PhoneCorner
     tick++;
     mount();
     sound();
+    watchGap();
     var v = document.querySelector('video');
     var live = v && v.videoWidth > 0 && v.readyState >= 2;
     if (!live) {

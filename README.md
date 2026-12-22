@@ -246,8 +246,10 @@ Notes:
   certificate seen is pinned in `KvmCertThumbprint`; a different one later is refused. Measured on
   a PicoKVM: no difference in frame rate, CPU load or chip temperature against plain HTTP (the
   video itself is encrypted by WebRTC either way).
-- **Sound stops when HDMI is re-plugged:** the phone moves its sound to HDMI. Give the KVM an EDID
-  without audio so the USB sound card stays the phone's only output.
+- **Sound after HDMI is re-plugged:** Android moves its sound to HDMI, the newest output, and the
+  PicoKVM's HDMI audio is not usable. When the picture returns after a gap, Phone Corner asks the
+  KVM to re-plug its USB side and then reconnects (about 10 s); the phone then plays through the
+  USB sound card again. The phone pauses playback when its sound output changes: press play.
 - A phone turned to landscape keeps the window's size, turned on its side.
 - `KvmUser`, `KvmPassword`, `KvmPointer` and the microphone option are not used in this mode.
 
