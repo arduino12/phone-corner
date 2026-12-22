@@ -524,14 +524,18 @@ namespace PhoneCorner
     if (!crop) { crop = c; return; }
     if (close(c, crop)) { shrinkRun = 0; return; }
     var grows = c[0] < crop[0] - 0.008 || c[1] > crop[1] + 0.008 || c[2] < crop[2] - 0.008 || c[3] > crop[3] + 0.008;
-    if (grows) {
+    var shrinks = c[0] > crop[0] + 0.008 || c[1] < crop[1] - 0.008 || c[2] > crop[2] + 0.008 || c[3] < crop[3] - 0.008;
+    if (grows && !shrinks) {
       crop = [Math.min(c[0], crop[0]), Math.max(c[1], crop[1]), Math.min(c[2], crop[2]), Math.max(c[3], crop[3])];
       shrinkRun = 0;
       return;
     }
+    // Wider one way and narrower the other is the phone turning, which dark content cannot
+    // imitate: two matching looks (one second) are enough. A plain shrink might be a dark
+    // scene, so that needs three.
     shrinkRun = lastCand && close(lastCand, c) ? shrinkRun + 1 : 1;
     lastCand = c;
-    if (shrinkRun >= 4) { crop = c; shrinkRun = 0; }
+    if (shrinkRun >= (grows ? 2 : 3)) { crop = c; shrinkRun = 0; }
   }
 
   function layout() {
@@ -586,7 +590,7 @@ namespace PhoneCorner
       if (v !== video) { video = v; crop = null; sentCrop = ''; }
       count(v);
       if (!CFG.autoCrop) crop = fallbackCrop();
-      else if (tick % 2 === 0 || !crop) consider(detect());
+      else consider(detect());
       if (!crop) crop = fallbackCrop();
       layout();
       document.documentElement.classList.add('pc-on');
