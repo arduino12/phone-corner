@@ -231,11 +231,19 @@ crops it to the phone. Touches go through the page to the device's USB touchscre
 Notes:
 
 - Measured on a PicoKVM (app 0.2.0, system 0.1.10) with a phone playing YouTube: 1920×1080,
-  50–60 fps; tap and swipe land where you touch.
+  50–60 fps; tap and swipe land where you touch; sound and Hebrew typing work.
 - This mode needs the three DLLs that `build.ps1` copies next to the exe (`lib/webview2`, from
   Microsoft's WebView2 SDK) and the WebView2 runtime, which Windows 11 includes.
 - If the device has a password, its login page shows in the window; sign in there once.
-- `KvmUser`, `KvmPassword`, `KvmPointer` and the audio options are not used in this mode.
+- **Sound:** in the device's web interface open the USB status in the bottom bar and pick
+  *UAC (USB Audio Card)*. The phone then plays through the KVM and Phone Corner unmutes it
+  (tray menu: *Play the phone's sound here*).
+- **Typing in Hebrew (or another second language):** the phone gets physical keys, so its own
+  keyboard language decides what is typed. Phone Corner follows the PC: when you type a letter in
+  the other language it sends Ctrl+Space to the phone first. This assumes the phone has exactly two
+  keyboard languages (Gboard). If the two ever get out of step, press Ctrl+Space once yourself.
+- A phone turned to landscape keeps the window's size, turned on its side.
+- `KvmUser`, `KvmPassword`, `KvmPointer` and the microphone option are not used in this mode.
 
 ### Testing without hardware
 

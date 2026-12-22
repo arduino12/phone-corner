@@ -125,6 +125,7 @@ namespace PhoneCorner
             return PageScript
                 .Replace("__AUTOCROP__", _s.KvmAutoCrop ? "true" : "false")
                 .Replace("__STATS__", _s.ShowStats ? "true" : "false")
+                .Replace("__AUDIO__", _s.KvmAudioOut ? "true" : "false")
                 .Replace("__ASPECT__", _aspect.ToString("0.#####", CultureInfo.InvariantCulture));
         }
 
@@ -177,10 +178,27 @@ namespace PhoneCorner
             Native.SetWindowPos(_win.Handle, Native.HWND_TOPMOST, p.X, p.Y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         }
 
+        /// <summary>
+        /// A phone turned to landscape keeps the window's size, turned on its side, instead of
+        /// growing to the full width of the screen.
+        /// </summary>
+        Rectangle Target()
+        {
+            if (_aspect <= 1.0) return Placement.Compute(_s, _aspect, _cropPx);
+            Rectangle p = Placement.Compute(_s, 1.0 / _aspect, new Size(_cropPx.Height, _cropPx.Width));
+            Rectangle work = Placement.TargetScreen(_s).WorkingArea;
+            int w = Math.Min(p.Height, work.Width);
+            int h = (int)Math.Round(w / _aspect);
+            string c = (_s.Corner ?? "bottom-right").ToLowerInvariant();
+            int x = c.EndsWith("left") ? p.X : p.Right - w;
+            int y = c.StartsWith("top") ? p.Y : p.Bottom - h;
+            return new Rectangle(Math.Max(work.X, x), y, w, h);
+        }
+
         void Place()
         {
             if (_win == null || _win.IsDisposed || _hidden || _dragging) return;
-            Rectangle r = Placement.Compute(_s, _aspect, _cropPx);
+            Rectangle r = Target();
             if (_win.Bounds != r)
             {
                 Native.SetWindowPos(_win.Handle, Native.HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, Native.SWP_NOACTIVATE);
@@ -215,7 +233,7 @@ namespace PhoneCorner
         {
             if (_win != null && !_win.IsDisposed)
             {
-                Rectangle r = Placement.Compute(_s, _aspect, _cropPx);
+                Rectangle r = Target();
                 Placement.Shape(_win.Handle, _s, r.Size);
             }
             Place();
@@ -265,7 +283,7 @@ namespace PhoneCorner
 (function () {
   if (window.__phoneCorner) return;
   window.__phoneCorner = true;
-  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__ };
+  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__, audio: __AUDIO__ };
   var video = null, crop = null, sentCrop = '', frames = 0, fps = 0, lastFpsAt = 0;
   var shrinkRun = 0, lastCand = null, deadTicks = 0, tick = 0, counting = null;
   var cv = document.createElement('canvas');
@@ -277,19 +295,30 @@ namespace PhoneCorner
   var css = document.createElement('style');
   css.textContent =
     'html.pc-on, html.pc-on body { overflow: hidden !important; background: #000 !important; touch-action: none !important; }' +
-    'html.pc-on body::before { content: \'\'; position: fixed; inset: 0; background: #000; z-index: 2147483646; }' +
-    'html.pc-on *:has(video) { transform: none !important; filter: none !important; overflow: visible !important; contain: none !important; }' +
-    'html.pc-on video { position: fixed !important; z-index: 2147483647 !important;' +
+    // The video is shown as a popover: that puts it in the browser's top layer, above every
+    // other part of the page and outside any clipping or transform of its parents.
+    'html.pc-on video:popover-open::backdrop { background: #000; }' +
+    'html.pc-on video:popover-open { position: fixed !important; inset: auto !important; display: block !important;' +
+    ' border: 0 !important; padding: 0 !important; background: #000 !important; overflow: hidden !important; opacity: 1 !important; filter: none !important;' +
     ' left: var(--pc-l) !important; top: var(--pc-t) !important; width: var(--pc-w) !important; height: var(--pc-h) !important;' +
     ' max-width: none !important; max-height: none !important; min-width: 0 !important; min-height: 0 !important;' +
     ' object-fit: fill !important; transform: none !important; transition: none !important; animation: none !important;' +
     ' margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; touch-action: none !important; cursor: default !important; }' +
-    '#pc-stats { position: fixed; left: 6px; top: 6px; z-index: 2147483647; font: 11px Segoe UI, sans-serif; color: #fff;' +
-    ' background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 6px; pointer-events: none; display: none; }' +
-    'html.pc-on #pc-stats.on { display: block; }';
+    '#pc-stats { position: fixed; z-index: 2147483647; font: 11px Segoe UI, sans-serif; color: #fff; white-space: nowrap;' +
+    ' background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 6px; pointer-events: none;' +
+    ' inset: 6px auto auto 50%; transform: translateX(-50%); margin: 0; border: 0; overflow: hidden; }';
 
   var statsEl = document.createElement('div');
   statsEl.id = 'pc-stats';
+  statsEl.setAttribute('popover', 'manual');   // top layer too, opened after the video so it is above it
+
+  function showStats(on) {
+    try {
+      var open = statsEl.matches(':popover-open');
+      if (on && !open && statsEl.isConnected) statsEl.showPopover();
+      else if (!on && open) statsEl.hidePopover();
+    } catch (e) { }
+  }
 
   function mount() {
     if (!css.isConnected && document.head) document.head.appendChild(css);
@@ -375,14 +404,27 @@ namespace PhoneCorner
     v.requestVideoFrameCallback(cb);
   }
 
+  // The page keeps its sound muted until someone clicks its volume button, which is hidden here.
+  function sound() {
+    var a = document.querySelector('audio#global-audio');
+    if (!a || !a.srcObject) return;
+    if (a.muted === CFG.audio) a.muted = !CFG.audio;
+    if (CFG.audio && a.paused) { var p = a.play(); if (p && p.catch) p.catch(function () { }); }
+  }
+
   function step() {
     tick++;
     mount();
+    sound();
     var v = document.querySelector('video');
     var live = v && v.videoWidth > 0 && v.readyState >= 2;
     if (!live) {
       // Give the page back after a few seconds without video, so its own messages show.
-      if (++deadTicks > 6) document.documentElement.classList.remove('pc-on');
+      if (++deadTicks > 6) {
+        document.documentElement.classList.remove('pc-on');
+        showStats(false);
+        if (v && v.matches(':popover-open')) { try { v.hidePopover(); } catch (e) { } v.removeAttribute('popover'); }
+      }
     } else {
       deadTicks = 0;
       if (v !== video) { video = v; crop = null; sentCrop = ''; }
@@ -392,6 +434,8 @@ namespace PhoneCorner
       if (!crop) crop = fallbackCrop();
       layout();
       document.documentElement.classList.add('pc-on');
+      if (v.getAttribute('popover') !== 'manual') v.setAttribute('popover', 'manual');
+      if (!v.matches(':popover-open')) { showStats(false); try { v.showPopover(); } catch (e) { } }
     }
     var now = performance.now();
     if (now - lastFpsAt >= 1000) {
@@ -400,10 +444,64 @@ namespace PhoneCorner
       post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0 });
       if (CFG.stats && live) {
         statsEl.textContent = Math.round(fps) + ' fps  ' + video.videoWidth + '\u00d7' + video.videoHeight;
-        statsEl.classList.add('on');
-      } else statsEl.classList.remove('on');
+        showStats(true);
+      } else showStats(false);
     }
   }
+
+  // ---- keyboard language ----
+  // The phone gets physical keys, so what it types depends on its own keyboard language, which
+  // Ctrl+Space switches. Follow the PC: when a letter key arrives in the other language, send
+  // Ctrl+Space first. The phone's language is a guess kept across runs; if it is ever the wrong
+  // way round, pressing Ctrl+Space once by hand puts it right.
+  var phoneLang = null, held = [], holdTimer = 0;
+  try { phoneLang = localStorage.getItem('pc-phone-lang'); } catch (e) { }
+  if (phoneLang !== 'alt') phoneLang = 'en';
+
+  function fake(type, code, key, ctrl) {
+    document.dispatchEvent(new KeyboardEvent(type, { code: code, key: key, ctrlKey: ctrl, bubbles: true, cancelable: true }));
+  }
+
+  function copy(e) {
+    return { target: e.target, ev: new KeyboardEvent(e.type, { key: e.key, code: e.code, location: e.location, repeat: e.repeat,
+      ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey, bubbles: true, cancelable: true }) };
+  }
+
+  function flush() {
+    holdTimer = 0;
+    var q = held; held = [];
+    for (var i = 0; i < q.length; i++) (q[i].target && q[i].target.isConnected ? q[i].target : document).dispatchEvent(q[i].ev);
+  }
+
+  function langOf(e) {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.key.length !== 1) return null;
+    if (e.getModifierState && e.getModifierState('CapsLock')) return null;
+    if (/[a-z]/.test(e.key)) return 'en';
+    return /\p{L}/u.test(e.key) ? 'alt' : null;
+  }
+
+  function onKey(e) {
+    if (!e.isTrusted) return;                       // our own copies
+    if (holdTimer) {                                // keep the order while the phone switches
+      e.stopImmediatePropagation(); e.preventDefault();
+      held.push(copy(e));
+      return;
+    }
+    if (e.type !== 'keydown' || e.repeat) return;
+    var lang = langOf(e);
+    if (!lang || lang === phoneLang) return;
+    phoneLang = lang;
+    try { localStorage.setItem('pc-phone-lang', lang); } catch (x) { }
+    e.stopImmediatePropagation(); e.preventDefault();
+    held.push(copy(e));
+    fake('keydown', 'ControlLeft', 'Control', true);
+    fake('keydown', 'Space', ' ', true);
+    fake('keyup', 'Space', ' ', true);
+    fake('keyup', 'ControlLeft', 'Control', false);
+    holdTimer = setTimeout(flush, 250);
+  }
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', onKey, true);
 
   window.addEventListener('resize', function () { if (video && crop) layout(); });
   window.addEventListener('contextmenu', function (e) { e.preventDefault(); }, true);
