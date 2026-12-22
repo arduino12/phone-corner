@@ -120,10 +120,11 @@ namespace PhoneCorner
                 // The page may open this PC's microphone, and only when the setting allows it.
                 core.PermissionRequested += (o, e) =>
                 {
-                    if (e.PermissionKind != CoreWebView2PermissionKind.Microphone) return;
+                    bool mic = e.PermissionKind == CoreWebView2PermissionKind.Microphone, cam = e.PermissionKind == CoreWebView2PermissionKind.Camera;
+                    if (!mic && !cam) return;
                     Uri kvm = KvmUri(), asking;
                     bool ours = kvm != null && Uri.TryCreate(e.Uri, UriKind.Absolute, out asking) && asking.Host == kvm.Host;
-                    e.State = ours && _s.KvmMic ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                    e.State = ours && (mic ? _s.KvmMic : _s.KvmCamera) ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
                 };
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(Script());
                 core.WebMessageReceived += OnMessage;
@@ -187,6 +188,7 @@ namespace PhoneCorner
                 .Replace("__STATS__", _s.ShowStats ? "true" : "false")
                 .Replace("__AUDIO__", _s.KvmAudioOut ? "true" : "false")
                 .Replace("__MIC__", _s.KvmMic ? "true" : "false")
+                .Replace("__CAM__", _s.KvmCamera ? "true" : "false")
                 .Replace("__ASPECT__", _aspect.ToString("0.#####", CultureInfo.InvariantCulture));
         }
 
@@ -311,7 +313,7 @@ namespace PhoneCorner
             }
             Place();
             if (_web != null && _web.CoreWebView2 != null)
-                _web.CoreWebView2.ExecuteScriptAsync("window.__pcMic && window.__pcMic(" + (_s.KvmMic ? "true" : "false") + ")");
+                _web.CoreWebView2.ExecuteScriptAsync("window.__pcMic && window.__pcMic(" + (_s.KvmMic ? "true" : "false") + "); window.__pcCam && window.__pcCam(" + (_s.KvmCamera ? "true" : "false") + ")");
         }
 
         public void Dispose()
@@ -358,7 +360,7 @@ namespace PhoneCorner
 (function () {
   if (window.__phoneCorner) return;
   window.__phoneCorner = true;
-  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__, audio: __AUDIO__, mic: __MIC__ };
+  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__, audio: __AUDIO__, mic: __MIC__, cam: __CAM__ };
   var video = null, crop = null, sentCrop = '', frames = 0, fps = 0, lastFpsAt = 0;
   var shrinkRun = 0, lastCand = null, deadTicks = 0, tick = 0, counting = null;
   var cv = document.createElement('canvas');
@@ -622,10 +624,71 @@ namespace PhoneCorner
   }
   window.__pcMic = function (on) { CFG.mic = !!on; micLink(); };
 
+  // ---- camera ----
+  // While the 'hive-cam' channel is open the KVM shows the phone a USB camera. It says '1'
+  // when the phone starts using it and '0' when it stops; this PC's camera is on only then.
+  // Pictures go as 640x480 JPEGs in pieces: one byte (1 = last piece) and then the data.
+  var camCh = null, camStream = null, camVideo = null, camCanvas = null, camTimer = 0, camWanted = false, camBusy = false;
+  function camStop() {
+    camWanted = false;
+    if (camTimer) { clearInterval(camTimer); camTimer = 0; }
+    if (camStream) { camStream.getTracks().forEach(function (t) { t.stop(); }); camStream = null; post({ t: 'log', m: 'camera closed' }); }
+    camVideo = null;
+  }
+  function camSend() {
+    if (camBusy || !camVideo || camVideo.readyState < 2 || !camCh || camCh.readyState !== 'open' || camCh.bufferedAmount > 200000) return;
+    var vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+    if (!vw || !vh) return;
+    var s = Math.max(640 / vw, 480 / vh), w = vw * s, h = vh * s;
+    camCanvas.getContext('2d').drawImage(camVideo, (640 - w) / 2, (480 - h) / 2, w, h);
+    camBusy = true;
+    camCanvas.toBlob(function (blob) {
+      if (!blob) { camBusy = false; return; }
+      blob.arrayBuffer().then(function (buf) {
+        camBusy = false;
+        if (!camCh || camCh.readyState !== 'open') return;
+        var all = new Uint8Array(buf), step = 15000;
+        for (var o = 0; o < all.length; o += step) {
+          var part = all.subarray(o, Math.min(o + step, all.length)), msg = new Uint8Array(part.length + 1);
+          msg[0] = o + step >= all.length ? 1 : 0;
+          msg.set(part, 1);
+          try { camCh.send(msg.buffer); } catch (e) { return; }
+        }
+      }, function () { camBusy = false; });
+    }, 'image/jpeg', 0.55);
+  }
+  function camStart() {
+    if (camWanted || !CFG.cam) return;
+    camWanted = true;
+    navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } } }).then(function (st) {
+      if (!camWanted) { st.getTracks().forEach(function (t) { t.stop(); }); return; }
+      camStream = st;
+      camVideo = document.createElement('video');
+      camVideo.muted = true; camVideo.playsInline = true; camVideo.srcObject = st;
+      var p = camVideo.play(); if (p && p.catch) p.catch(function () { });
+      if (!camCanvas) { camCanvas = document.createElement('canvas'); camCanvas.width = 640; camCanvas.height = 480; }
+      camTimer = setInterval(camSend, 90);   // about 11 pictures a second: the KVM's small processor decrypts every byte
+      post({ t: 'log', m: 'camera open: the phone is using it' });
+    }).catch(function (err) { camWanted = false; post({ t: 'log', m: 'camera refused: ' + err }); });
+  }
+  function camLink() {
+    if (!CFG.cam) { if (camCh) { try { camCh.close(); } catch (e) { } camCh = null; camStop(); } return; }
+    if (camCh && camCh.readyState !== 'closed' && camCh.readyState !== 'closing') return;
+    if (!kvmReplugs || !peer || peer.connectionState !== 'connected') return;
+    camStop();
+    try {
+      camCh = peer.createDataChannel('hive-cam');
+      camCh.onmessage = function (e) { if (e.data === '1') camStart(); else if (e.data === '0') camStop(); else post({ t: 'log', m: 'camera: ' + e.data }); };
+      camCh.onclose = camStop;
+    } catch (e) { camCh = null; }
+  }
+  window.__pcCam = function (on) { CFG.cam = !!on; camLink(); };
+
   function step() {
     tick++;
     mount();
     micLink();
+    camLink();
     sound();
     watchGap();
     watchPicture();

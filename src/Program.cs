@@ -294,6 +294,7 @@ namespace PhoneCorner
             kvm.DropDownItems.Add(new ToolStripSeparator());
             kvm.DropDownItems.Add(Check("Play the phone's sound here (KVM USB audio firmware)", _s.KvmAudioOut, () => ChangeAndSave(() => _s.KvmAudioOut = !_s.KvmAudioOut, false)));
             kvm.DropDownItems.Add(Check("Phone may use this laptop's microphone (only while it records)", _s.KvmMic, () => ChangeAndSave(() => _s.KvmMic = !_s.KvmMic, false)));
+            kvm.DropDownItems.Add(Check("Phone may use this laptop's camera (adds a USB camera; hive KVM app)", _s.KvmCamera, () => ChangeAndSave(() => _s.KvmCamera = !_s.KvmCamera, false)));
             kvm.DropDownItems.Add(new ToolStripMenuItem("Address: " + (string.IsNullOrEmpty(_s.KvmUrl) ? "(not set — Edit settings)" : _s.KvmUrl)) { Enabled = false });
             m.Items.Add(kvm);
 

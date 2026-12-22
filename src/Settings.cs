@@ -111,6 +111,9 @@ namespace PhoneCorner
         public string KvmDoorLed { get; set; }
         /// <summary>The cell light fades in and out instead of staying steady (needs the hive KVM app).</summary>
         public bool KvmDoorBreathe { get; set; }
+        /// <summary>Offer this PC's camera to the phone as a USB camera (needs the hive KVM app). Off by default:
+        /// switching it re-plugs the phone's USB connection.</summary>
+        public bool KvmCamera { get; set; }
 
         public Settings()
         {
