@@ -61,7 +61,7 @@ namespace PhoneCorner
             RegisterHotkey();
             StartMode();
             BuildMenu();
-            _toolbar = new PhoneToolbar(() => _s, () => _mode, ConfirmAndExit, OnDragEnd);
+            _toolbar = new PhoneToolbar(() => _s, () => _mode, () => _door, ConfirmAndExit, OnDragEnd);
             _toolbar.Show();
         }
 
@@ -117,10 +117,37 @@ namespace PhoneCorner
             };
             _mode.Start();
             UpdateTooltip();
+            StartDoor();
+        }
+
+        DoorClient _door;
+
+        /// <summary>The cell's door controls exist only for a PicoKVM with a door token set.</summary>
+        void StartDoor()
+        {
+            if (_door != null) { _door.Dispose(); _door = null; }
+            if (!string.Equals(_s.Mode, "kvm", StringComparison.OrdinalIgnoreCase) || !IsPico(_s)) return;
+            if (string.IsNullOrEmpty(_s.KvmDoorToken)) return;
+            if (!_s.KvmDoorToken.StartsWith("dpapi:"))
+            {
+                _s.KvmDoorToken = Secrets.Protect(_s.KvmDoorToken);    // never leave it in plain text on disk
+                _s.Save();
+            }
+            try
+            {
+                string url = (_s.KvmUrl ?? "").Trim();
+                if (!url.Contains("://")) url = "http://" + url;
+                _door = new DoorClient(new Uri(url).Host, _s.KvmDoorPort > 0 ? _s.KvmDoorPort : 7300, Secrets.Unprotect(_s.KvmDoorToken));
+            }
+            catch (Exception ex)
+            {
+                Log.Write("door: " + ex.Message);
+            }
         }
 
         void StopMode()
         {
+            if (_door != null) { _door.Dispose(); _door = null; }
             if (_mode == null) return;
             _mode.Dispose();
             _mode = null;

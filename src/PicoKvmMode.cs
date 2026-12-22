@@ -35,7 +35,25 @@ namespace PhoneCorner
         {
             _s = s;
             _aspect = s.KvmPhoneAspect > 0 ? s.KvmPhoneAspect : 1080.0 / 2340.0;
-            _redock.Tick += (o, e) => Place();
+            _redock.Tick += (o, e) => { Place(); Watchdog(); };
+        }
+
+        DateTime _lastVideo = DateTime.UtcNow, _lastReload = DateTime.UtcNow;
+
+        /// <summary>
+        /// After the KVM restarts or drops the session its page can sit on an error screen for
+        /// good. With no video for a while, load the page again (and keep trying, spaced out).
+        /// </summary>
+        void Watchdog()
+        {
+            if (_web == null || _web.CoreWebView2 == null || _hidden) return;
+            DateTime now = DateTime.UtcNow;
+            if ((now - _lastVideo).TotalSeconds < 12) return;       // _lastVideo: last report of frames from the page
+            _fps = 0;
+            if ((now - _lastReload).TotalSeconds < 20) return;
+            _lastReload = now;
+            Log.Write("picokvm: no video, reloading");
+            Reconnect();
         }
 
         public string Name { get { return "KVM (PicoKVM)"; } }
@@ -147,6 +165,7 @@ namespace PhoneCorner
                 else if (t == "stats")
                 {
                     _fps = Convert.ToDouble(m["fps"], CultureInfo.InvariantCulture);
+                    if (_fps > 0) _lastVideo = DateTime.UtcNow;
                     SetStatus(_fps > 0 ? "Connected" : "Waiting for video");
                 }
             }

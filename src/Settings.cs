@@ -104,6 +104,11 @@ namespace PhoneCorner
         public bool KvmMicTestTone { get; set; }
         /// <summary>SHA-1 of the KVM's self-signed certificate, pinned on first connect.</summary>
         public string KvmCertThumbprint { get; set; }
+        /// <summary>PicoKVM door service (door.sh): its token; empty hides the door controls.</summary>
+        public string KvmDoorToken { get; set; }
+        public int KvmDoorPort { get; set; }
+        /// <summary>Last LED colour sent to the cell, "R,G,B".</summary>
+        public string KvmDoorLed { get; set; }
 
         public Settings()
         {
@@ -144,6 +149,9 @@ namespace PhoneCorner
             KvmTouchSpace = "frame";
             KvmRelativeGain = 3.0;
             KvmCertThumbprint = "";
+            KvmDoorToken = "";
+            KvmDoorPort = 7300;
+            KvmDoorLed = "0,0,0";
             KvmAudioOut = true;
             KvmMic = true;
         }

@@ -245,6 +245,17 @@ Notes:
 - A phone turned to landscape keeps the window's size, turned on its side.
 - `KvmUser`, `KvmPassword`, `KvmPointer` and the microphone option are not used in this mode.
 
+### Cell door controls (PicoKVM)
+
+With `"KvmDoorToken"` set, the toolbar pill also shows the cell's temperature, a padlock for the
+door switch (green = latched, amber = open), a button that pulses the lock and a button for the
+cell light's colour. They talk to a small door service on the PicoKVM (`door.sh`, TCP port 7300,
+`"KvmDoorPort"`); the token is the content of `/userdata/door/token` on the device and is stored
+encrypted after the first run. Hover over the temperature to see why something failed.
+
+In this mode Phone Corner also reloads the device's page by itself when the video has been gone
+for a while (for example after the KVM restarted).
+
 ### Testing without hardware
 
 `tools/MockKvm.cs` is a fake ESPKVM. It has the same login, MJPEG stream and WebSocket input, and it
@@ -271,6 +282,7 @@ Then set `"Mode": "kvm"` and `"KvmUrl": "http://localhost:8765"`.
 - `src/KvmMode.cs`, `KvmSession.cs`, `KvmWindow.cs`, `KvmProtocol.cs`: video, cropping, touch → HID,
   and the ESPKVM/PiKVM wire formats.
 - `src/PicoKvmMode.cs`: PicoKVM / JetKVM mode (WebView2 and the script injected into the device's page).
-- `src/PhoneToolbar.cs`: drag / minimize / close pill.
+- `src/PhoneToolbar.cs`: drag / minimize / close pill, plus the cell door controls.
+- `src/DoorClient.cs`: talks to the door service on the PicoKVM.
 - `src/Placement.cs`: corner placement and rounded corners.
 - `phone-corner.json` (next to the exe): all settings. `phone-corner.log`: diagnostics.
