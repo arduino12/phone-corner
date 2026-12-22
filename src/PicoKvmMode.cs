@@ -112,6 +112,7 @@ namespace PhoneCorner
                 st.IsPasswordAutosaveEnabled = false;
                 st.IsGeneralAutofillEnabled = false;
 
+                core.ServerCertificateErrorDetected += OnCertificateError;
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(Script());
                 core.WebMessageReceived += OnMessage;
                 core.NavigationCompleted += (o, e) =>
@@ -135,6 +136,35 @@ namespace PhoneCorner
             {
                 Log.Write("picokvm: " + ex);
                 SetStatus("WebView2: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// The KVM's HTTPS certificate is self-signed. Trust the first one seen and pin it
+        /// (KvmCertThumbprint); a different certificate later is refused.
+        /// </summary>
+        void OnCertificateError(object sender, CoreWebView2ServerCertificateErrorDetectedEventArgs e)
+        {
+            Uri kvm = KvmUri(), req;
+            if (kvm == null || !Uri.TryCreate(e.RequestUri, UriKind.Absolute, out req) ||
+                !string.Equals(req.Host, kvm.Host, StringComparison.OrdinalIgnoreCase))
+                return;                                   // only the KVM itself gets this treatment
+            string thumb;
+            try { thumb = e.ServerCertificate.ToX509Certificate2().Thumbprint; }
+            catch (Exception) { return; }
+            if (string.IsNullOrEmpty(_s.KvmCertThumbprint))
+            {
+                _s.KvmCertThumbprint = thumb;
+                _s.Save();
+                Log.Write("picokvm: pinned certificate " + thumb);
+            }
+            if (string.Equals(_s.KvmCertThumbprint, thumb, StringComparison.OrdinalIgnoreCase))
+                e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
+            else
+            {
+                e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+                Log.Write("picokvm: certificate " + thumb + " does not match pinned " + _s.KvmCertThumbprint);
+                SetStatus("The KVM's certificate changed. If that is expected, clear KvmCertThumbprint in settings");
             }
         }
 

@@ -242,6 +242,12 @@ Notes:
   keyboard language decides what is typed. Phone Corner follows the PC: when you type a letter in
   the other language it sends Ctrl+Space to the phone first. This assumes the phone has exactly two
   keyboard languages (Gboard). If the two ever get out of step, press Ctrl+Space once yourself.
+- **HTTPS:** with TLS turned on in the device (self-signed), use `"KvmUrl": "https://…"`. The first
+  certificate seen is pinned in `KvmCertThumbprint`; a different one later is refused. Measured on
+  a PicoKVM: no difference in frame rate, CPU load or chip temperature against plain HTTP (the
+  video itself is encrypted by WebRTC either way).
+- **Sound stops when HDMI is re-plugged:** the phone moves its sound to HDMI. Give the KVM an EDID
+  without audio so the USB sound card stays the phone's only output.
 - A phone turned to landscape keeps the window's size, turned on its side.
 - `KvmUser`, `KvmPassword`, `KvmPointer` and the microphone option are not used in this mode.
 
