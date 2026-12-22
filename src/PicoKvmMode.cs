@@ -117,6 +117,14 @@ namespace PhoneCorner
                 st.IsGeneralAutofillEnabled = false;
 
                 core.ServerCertificateErrorDetected += OnCertificateError;
+                // The page may open this PC's microphone, and only when the setting allows it.
+                core.PermissionRequested += (o, e) =>
+                {
+                    if (e.PermissionKind != CoreWebView2PermissionKind.Microphone) return;
+                    Uri kvm = KvmUri(), asking;
+                    bool ours = kvm != null && Uri.TryCreate(e.Uri, UriKind.Absolute, out asking) && asking.Host == kvm.Host;
+                    e.State = ours && _s.KvmMic ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                };
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(Script());
                 core.WebMessageReceived += OnMessage;
                 core.NavigationCompleted += (o, e) =>
@@ -178,6 +186,7 @@ namespace PhoneCorner
                 .Replace("__AUTOCROP__", _s.KvmAutoCrop ? "true" : "false")
                 .Replace("__STATS__", _s.ShowStats ? "true" : "false")
                 .Replace("__AUDIO__", _s.KvmAudioOut ? "true" : "false")
+                .Replace("__MIC__", _s.KvmMic ? "true" : "false")
                 .Replace("__ASPECT__", _aspect.ToString("0.#####", CultureInfo.InvariantCulture));
         }
 
@@ -301,6 +310,8 @@ namespace PhoneCorner
                 Placement.Shape(_win.Handle, _s, r.Size);
             }
             Place();
+            if (_web != null && _web.CoreWebView2 != null)
+                _web.CoreWebView2.ExecuteScriptAsync("window.__pcMic && window.__pcMic(" + (_s.KvmMic ? "true" : "false") + ")");
         }
 
         public void Dispose()
@@ -347,7 +358,7 @@ namespace PhoneCorner
 (function () {
   if (window.__phoneCorner) return;
   window.__phoneCorner = true;
-  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__, audio: __AUDIO__ };
+  var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__, audio: __AUDIO__, mic: __MIC__ };
   var video = null, crop = null, sentCrop = '', frames = 0, fps = 0, lastFpsAt = 0;
   var shrinkRun = 0, lastCand = null, deadTicks = 0, tick = 0, counting = null;
   var cv = document.createElement('canvas');
@@ -570,9 +581,51 @@ namespace PhoneCorner
     if (CFG.audio && a.paused) { var p = a.play(); if (p && p.catch) p.catch(function () { }); }
   }
 
+  // ---- microphone ----
+  // A hive KVM app plays what arrives on the 'hive-mic' channel to the phone as a USB
+  // microphone, and says '1' while something on the phone records and '0' when it stops.
+  // This PC's microphone is open only between those two.
+  var micCh = null, micStream = null, micCtx = null, micWanted = false;
+  function micStop() {
+    micWanted = false;
+    if (micStream) { micStream.getTracks().forEach(function (t) { t.stop(); }); micStream = null; post({ t: 'log', m: 'microphone closed' }); }
+    if (micCtx) { try { micCtx.close(); } catch (e) { } micCtx = null; }
+  }
+  function micStart() {
+    if (micWanted || !CFG.mic) return;
+    micWanted = true;
+    navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (st) {
+      if (!micWanted) { st.getTracks().forEach(function (t) { t.stop(); }); return; }
+      micStream = st;
+      micCtx = new AudioContext({ sampleRate: 48000 });
+      var src = micCtx.createMediaStreamSource(st), proc = micCtx.createScriptProcessor(512, 1, 1), mute = micCtx.createGain();
+      mute.gain.value = 0;
+      proc.onaudioprocess = function (e) {
+        var f = e.inputBuffer.getChannelData(0), out = new Int16Array(f.length);
+        for (var i = 0; i < f.length; i++) { var v = f[i] * 32767; out[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v; }
+        if (micCh && micCh.readyState === 'open' && micCh.bufferedAmount < 16384) { try { micCh.send(out.buffer); } catch (err) { } }
+      };
+      src.connect(proc); proc.connect(mute); mute.connect(micCtx.destination);
+      post({ t: 'log', m: 'microphone open: the phone is recording' });
+    }).catch(function (err) { micWanted = false; post({ t: 'log', m: 'microphone refused: ' + err }); });
+  }
+  function micLink() {
+    if (!CFG.mic) { if (micCh) { try { micCh.close(); } catch (e) { } micCh = null; micStop(); } return; }
+    if (micCh && micCh.readyState !== 'closed' && micCh.readyState !== 'closing') return;
+    if (!kvmReplugs || !peer || peer.connectionState !== 'connected') return;
+    micStop();
+    try {
+      micCh = peer.createDataChannel('hive-mic', { ordered: false, maxRetransmits: 0 });
+      micCh.onmessage = function (e) { if (e.data === '1') micStart(); else if (e.data === '0') micStop(); else post({ t: 'log', m: 'microphone: ' + e.data }); };
+      micCh.onclose = micStop;
+    } catch (e) { micCh = null; }
+  }
+  window.__pcMic = function (on) { CFG.mic = !!on; micLink(); };
+
   function step() {
     tick++;
     mount();
+    micLink();
     sound();
     watchGap();
     watchPicture();
