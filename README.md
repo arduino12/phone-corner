@@ -14,9 +14,11 @@ Two ways to connect:
 
 The [Releases page](https://github.com/arduino12/phone-corner/releases) has:
 
-- `PhoneCorner.exe`: the app. It needs .NET Framework 4.8, which ships with Windows 10 and 11.
-- The patched ESPKVM firmware for KVM mode (real touchscreen, USB headset), for the Waveshare
-  ESP32-P4-ETH. See [KVM mode](#kvm-mode-no-developer-mode).
+- `PhoneCorner-<version>.zip`: the app. Unzip it anywhere and run `PhoneCorner.exe`; keep the DLLs
+  next to it (they are Microsoft's WebView2 parts, used by PicoKVM mode). It needs .NET Framework 4.8,
+  which ships with Windows 10 and 11.
+- In release v1.0.0: the patched ESPKVM firmware for KVM mode (real touchscreen, USB headset), for the
+  Waveshare ESP32-P4-ETH. See [KVM mode](#kvm-mode-no-developer-mode).
 
 ## Run
 
