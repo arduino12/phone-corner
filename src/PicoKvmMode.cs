@@ -674,6 +674,41 @@ namespace PhoneCorner
     var lat = (((shown - code) % 65536) + 65536) % 65536;
     if (lat > 5000) { dt.bad++; return; }
     dt.v.push(lat);
+    if (md && md.rtpTimestamp !== undefined) dt.f.push({ rtp: md.rtpTimestamp >>> 0, shown: shown, lat: lat });
+  }
+  // The KVM lists when each frame left it (/hive/frames: a running tick count and the time).
+  // A frame's RTP timestamp is that tick count plus a start value fixed for the session; the
+  // start value is the one that makes the most frames shown here appear in the KVM's list.
+  function dtSent() {
+    var d = dt;
+    fetch('/hive/frames?' + Math.random(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
+      if (dt !== d && !d.keep) return;
+      t.split('\n').forEach(function (l) {
+        var p = l.split(' ');
+        if (p.length === 2 && !(p[0] in d.sent)) { d.sent[p[0]] = parseInt(p[1], 10) / 10; d.sentN++; }
+      });
+    }, function () { });
+  }
+  function dtSplit() {
+    if (!dt.sentN || dt.f.length < 20) return '';
+    var keys = Object.keys(dt.sent), f = dt.f, probe = f[Math.floor(f.length / 2)], best = null, bestN = 0, step = Math.max(1, Math.floor(f.length / 40));
+    for (var k = 0; k < keys.length; k++) {
+      var start = (probe.rtp - parseInt(keys[k], 10)) >>> 0, n = 0;
+      for (var i = 0; i < f.length; i += step) if (((f[i].rtp - start) >>> 0) in dt.sent) n++;
+      if (n > bestN) { bestN = n; best = start; }
+    }
+    if (best === null || bestN < 10) return '';
+    var a = [], c = [];
+    for (var j = 0; j < f.length; j++) {
+      var at = dt.sent[(f[j].rtp - best) >>> 0];
+      if (at === undefined) continue;
+      var after = f[j].shown - at;
+      if (after < -5 || after > f[j].lat + 5) continue;
+      a.push(f[j].lat - after); c.push(after);
+    }
+    if (a.length < 10) return '';
+    var med = function (v) { v.sort(function (x, y) { return x - y; }); return Math.round(v[Math.floor(v.length / 2)]); };
+    return ' = ' + med(a) + ' ms phone+KVM, ' + med(c) + ' ms network+PC';
   }
   function dtText(final) {
     var v = dt.v.slice().sort(function (a, b) { return a - b; });
@@ -684,7 +719,7 @@ namespace PhoneCorner
   window.__pcDelayTest = function () {
     if (dt) return;
     if (!video) { testText = 'no picture to test'; testUntil = performance.now() + 8000; paintStats(); return; }
-    dt = { off: null, v: [], miss: 0, bad: 0 };
+    dt = { off: null, v: [], miss: 0, bad: 0, f: [], sent: {}, sentN: 0 };
     testText = 'setting the clock\u2026'; testUntil = performance.now() + 60000; paintStats();
     dtSync(function (best) {
       if (!dt) return;
@@ -693,8 +728,10 @@ namespace PhoneCorner
       var ticks = 0, timer = setInterval(function () {
         if (!dt) { clearInterval(timer); return; }
         ticks++;
+        dtSent();
         var done = ticks >= 20 || (ticks >= 8 && !dt.v.length);
         testText = dtText(done);
+        if (done) testText += dtSplit();
         if (done) {
           clearInterval(timer);
           post({ t: 'log', m: 'delay test: ' + testText + '; clock set within ' + (dt.rtt / 2).toFixed(1) + ' ms; frames without code ' + dt.miss + ', unreadable ' + dt.bad });

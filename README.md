@@ -245,6 +245,10 @@ Notes:
   starting to draw a frame to this PC showing it, so the phone's own screen pipeline is in it and
   the PC monitor's response is not. Measured on a Samsung phone in screen mirroring over a LAN:
   149 ms (148–165).
+- **Where the delay is.** With hive firmware 26 or newer the result is also split at the KVM,
+  e.g. `screen→PC 157 ms (141–173, 974 frames) = 119 ms phone+KVM, 38 ms network+PC`: the first
+  part runs from the phone drawing a frame until the encoded frame leaves the KVM (phone screen
+  pipeline, HDMI, capture, encoding), the second from there to this PC's screen.
 - **No hold-back.** The browser normally holds frames back to smooth uneven arrival and keeps a
   long hold for minutes after any hiccup (over 100 ms was measured: 231 ms screen-to-PC). The
   picture is asked to play with no hold-back, which is what brought the figure to 149 ms.
