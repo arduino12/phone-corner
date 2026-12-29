@@ -620,17 +620,17 @@ namespace PhoneCorner
   // phone's picture changes; volume-down afterwards puts the level back. Needs a still picture.
   var lt = null, testText = '', testUntil = 0;
   var tcv = document.createElement('canvas');
-  tcv.width = 72; tcv.height = 128;
+  tcv.width = 160; tcv.height = 160;
   var tcx = tcv.getContext('2d', { willReadFrequently: true });
   function testGrab() {
     var c = crop || [0, 1, 0, 1], vw = video.videoWidth, vh = video.videoHeight;
-    try { tcx.drawImage(video, c[0] * vw, c[2] * vh, (c[1] - c[0]) * vw, (c[3] - c[2]) * vh, 0, 0, 72, 128); } catch (e) { return null; }
-    return tcx.getImageData(0, 0, 72, 128).data;
+    try { tcx.drawImage(video, c[0] * vw, c[2] * vh, (c[1] - c[0]) * vw, (c[3] - c[2]) * vh, 0, 0, 160, 160); } catch (e) { return null; }
+    return tcx.getImageData(0, 0, 160, 160).data;
   }
   function testChanged(a, b) {
     var n = 0;
     for (var i = 0; i < a.length; i += 4)
-      if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 70) n++;
+      if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) n++;
     return n;
   }
   function testEnd(text) {
@@ -649,12 +649,12 @@ namespace PhoneCorner
       if (!lt.ref) { lt.ref = f; return; }
       lt.noise = Math.max(lt.noise, testChanged(f, lt.ref));
       if (++lt.n < 10) return;
-      if (lt.noise > 90) { testEnd('picture is moving: test on a still screen'); return; }
+      if (lt.noise > 250) { testEnd('picture is moving: test on a still screen'); return; }
       lt.ref = f; lt.phase = 1; lt.t0 = performance.now();
       if (!window.__pcRpc || !window.__pcRpc('consumerKey', { usage: 0xE9 })) { lt.phase = 0; testEnd('test failed (no link to the KVM)'); }
       return;
     }
-    if (testChanged(f, lt.ref) > Math.max(lt.noise * 3, 40)) {
+    if (testChanged(f, lt.ref) > Math.max(lt.noise * 3, 16)) {
       var at = md && md.expectedDisplayTime ? md.expectedDisplayTime : now;
       testEnd('input\u2192picture ' + Math.max(0, Math.round(at - lt.t0)) + ' ms');
     }

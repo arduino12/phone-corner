@@ -234,6 +234,14 @@ Notes:
 
 - Measured on a PicoKVM (app 0.2.0, system 0.1.10) with a phone playing YouTube: 1920×1080,
   50–60 fps; tap and swipe land where you touch; sound and Hebrew typing work.
+- **Delay.** With *Show performance stats* on, the label on the picture reads e.g. `53 fps  36 ms
+  1920×1080`. The milliseconds are the time from a frame arriving at this PC until it is on the
+  screen (plus half the network round trip); the phone and the KVM's capture and encoding are not
+  in it. For the whole chain use the tray menu's **Measure input-to-picture delay**: it presses the
+  phone's volume-up key through the KVM, times how long until the picture changes, and presses
+  volume-down. It needs a still screen and the hive firmware, and it includes the phone's own
+  reaction time. Measured on a Samsung phone over a LAN: 50–55 fps, 35–50 ms, and 265–390 ms
+  input-to-picture.
 - This mode needs the three DLLs that `build.ps1` copies next to the exe (`lib/webview2`, from
   Microsoft's WebView2 SDK) and the WebView2 runtime, which Windows 11 includes.
 - If the device has a password, its login page shows in the window; sign in there once.
