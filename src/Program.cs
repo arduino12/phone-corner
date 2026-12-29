@@ -182,9 +182,17 @@ namespace PhoneCorner
 
             var status = new ToolStripMenuItem(_mode == null ? "—" : _mode.Name + ": " + _mode.Status) { Enabled = false };
             m.Items.Add(status);
+            if (_door != null)
+            {
+                string door = _door.Error != null ? "no link" : (_door.Door ?? "…");
+                string temp = string.IsNullOrEmpty(_door.Temp) ? "" : " · " + _door.Temp + " °C";
+                m.Items.Add(new ToolStripMenuItem("Cell door: " + door + temp) { Enabled = false });
+            }
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Show / hide\t" + _s.Hotkey, ToggleVisible));
             m.Items.Add(Item("Reconnect", () => { if (_mode != null) _mode.Reconnect(); }));
+            var pico = _mode as PicoKvmMode;
+            if (pico != null) m.Items.Add(Item("Measure input-to-picture delay (taps the phone's volume key)", pico.MeasureLatency));
             m.Items.Add(new ToolStripSeparator());
 
             var mode = new ToolStripMenuItem("Mode");

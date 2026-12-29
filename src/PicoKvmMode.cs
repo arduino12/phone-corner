@@ -27,7 +27,7 @@ namespace PhoneCorner
         Size _cropPx = Size.Empty;
         bool _hidden, _dragging;
         string _status = "Starting…";
-        double _fps;
+        double _fps, _latency;
 
         public event Action StatusChanged;
 
@@ -64,7 +64,12 @@ namespace PhoneCorner
 
         public string Status
         {
-            get { return _fps > 0 ? _status + " · " + Math.Round(_fps) + " fps" : _status; }
+            get
+            {
+                if (_fps <= 0) return _status;
+                string t = _status + " · " + Math.Round(_fps) + " fps";
+                return _latency > 0 ? t + " · " + Math.Round(_latency) + " ms" : t;
+            }
         }
 
         public void Start()
@@ -219,6 +224,8 @@ namespace PhoneCorner
                 else if (t == "stats")
                 {
                     _fps = Convert.ToDouble(m["fps"], CultureInfo.InvariantCulture);
+                    object lat;
+                    _latency = m.TryGetValue("lat", out lat) && lat != null ? Convert.ToDouble(lat, CultureInfo.InvariantCulture) : 0;
                     if (_fps > 0) _lastVideo = DateTime.UtcNow;
                     object link;
                     _linkUp = m.TryGetValue("link", out link) && link is bool && (bool)link;
@@ -302,6 +309,16 @@ namespace PhoneCorner
                 if (uri != null) _web.CoreWebView2.Navigate(uri.ToString());
             }
             Place();
+        }
+
+        /// <summary>
+        /// Presses the phone's volume-up key and times how long the picture takes to change
+        /// (then presses volume-down). The result appears in the label on the picture.
+        /// </summary>
+        public void MeasureLatency()
+        {
+            if (_web != null && _web.CoreWebView2 != null)
+                _web.CoreWebView2.ExecuteScriptAsync("window.__pcLatencyTest && window.__pcLatencyTest()");
         }
 
         public void Relayout()
@@ -571,8 +588,126 @@ namespace PhoneCorner
   function count(v) {
     if (counting === v || !v.requestVideoFrameCallback) return;
     counting = v;
-    var cb = function () { frames++; totalFrames++; if (counting === v && v.isConnected) v.requestVideoFrameCallback(cb); };
+    var cb = function (now, md) {
+      frames++; totalFrames++;
+      // Delay of this frame: from the KVM sending it (the browser works that out from the
+      // stream's timing reports) until it is on this screen. Without those reports yet, from
+      // its arrival here plus half the network round trip.
+      if (md) {
+        var disp = md.expectedDisplayTime || now, d = -1;
+        if (md.captureTime > 0) { d = disp - md.captureTime; capN++; capSum += d; }
+        if (md.receiveTime > 0) { var r = disp - md.receiveTime + rttMs / 2; rcvN++; rcvSum += r; if (d < 0 || d > 3000) d = r; }
+        if (d >= 0 && d < 3000) { latSum += d; latN++; }
+      }
+      if (lt) testFrame(now, md);
+      if (counting === v && v.isConnected) v.requestVideoFrameCallback(cb);
+    };
     v.requestVideoFrameCallback(cb);
+  }
+
+  // ---- delay ----
+  var latSum = 0, latN = 0, latMs = 0, rttMs = 0, capSum = 0, capN = 0, rcvSum = 0, rcvN = 0, latLogAt = 0;
+  function readRtt() {
+    if (!peer || !peer.getStats) return;
+    peer.getStats().then(function (st) {
+      st.forEach(function (r) {
+        if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime >= 0) rttMs = r.currentRoundTripTime * 1000;
+      });
+    }, function () { });
+  }
+
+  // Input-to-picture test: press volume-up on the phone (a hive KVM command) and time until the
+  // phone's picture changes; volume-down afterwards puts the level back. Needs a still picture.
+  var lt = null, testText = '', testUntil = 0;
+  var tcv = document.createElement('canvas');
+  tcv.width = 72; tcv.height = 128;
+  var tcx = tcv.getContext('2d', { willReadFrequently: true });
+  function testGrab() {
+    var c = crop || [0, 1, 0, 1], vw = video.videoWidth, vh = video.videoHeight;
+    try { tcx.drawImage(video, c[0] * vw, c[2] * vh, (c[1] - c[0]) * vw, (c[3] - c[2]) * vh, 0, 0, 72, 128); } catch (e) { return null; }
+    return tcx.getImageData(0, 0, 72, 128).data;
+  }
+  function testChanged(a, b) {
+    var n = 0;
+    for (var i = 0; i < a.length; i += 4)
+      if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 70) n++;
+    return n;
+  }
+  function testEnd(text) {
+    if (!lt) return;
+    var pressed = lt.phase === 1;
+    lt = null;
+    testText = text; testUntil = performance.now() + 20000;
+    post({ t: 'log', m: 'delay test: ' + text });
+    if (pressed) setTimeout(function () { window.__pcRpc && window.__pcRpc('consumerKey', { usage: 0xEA }); }, 900);
+    paintStats();
+  }
+  function testFrame(now, md) {
+    var f = testGrab();
+    if (!f) { testEnd('test failed (no picture)'); return; }
+    if (lt.phase === 0) {
+      if (!lt.ref) { lt.ref = f; return; }
+      lt.noise = Math.max(lt.noise, testChanged(f, lt.ref));
+      if (++lt.n < 10) return;
+      if (lt.noise > 90) { testEnd('picture is moving: test on a still screen'); return; }
+      lt.ref = f; lt.phase = 1; lt.t0 = performance.now();
+      if (!window.__pcRpc || !window.__pcRpc('consumerKey', { usage: 0xE9 })) { lt.phase = 0; testEnd('test failed (no link to the KVM)'); }
+      return;
+    }
+    if (testChanged(f, lt.ref) > Math.max(lt.noise * 3, 40)) {
+      var at = md && md.expectedDisplayTime ? md.expectedDisplayTime : now;
+      testEnd('input\u2192picture ' + Math.max(0, Math.round(at - lt.t0)) + ' ms');
+    }
+  }
+  window.__pcLatencyTest = function () {
+    if (lt) return;
+    if (!video || !kvmReplugs) { testText = kvmReplugs ? 'no picture to test' : 'the test needs the hive KVM firmware'; testUntil = performance.now() + 8000; paintStats(); return; }
+    lt = { phase: 0, ref: null, noise: 0, n: 0, t0: 0 };
+    testText = 'testing\u2026'; testUntil = performance.now() + 6000; paintStats();
+    setTimeout(function () { if (lt) testEnd(lt.phase ? 'no change seen within 4 s' : 'test failed (no frames)'); }, 4500);
+  };
+
+  function paintStats() {
+    var live = video && video.videoWidth > 0;
+    var test = performance.now() < testUntil ? testText : '';
+    if (!live || (!CFG.stats && !test)) { showStats(false); return; }
+    var t = CFG.stats ? Math.round(fps) + ' fps' + (latMs > 0 ? '  ' + Math.round(latMs) + ' ms' : '') + '  ' + video.videoWidth + '\u00d7' + video.videoHeight : '';
+    statsEl.textContent = t + (t && test ? '  \u00b7  ' : '') + test;
+    showStats(true);
+  }
+
+  // ---- placement check ----
+  // The video is placed by the style sheet above. If something on this PC keeps that from
+  // applying (an old browser part without popovers, a page style that wins), the video would
+  // sit small in the page: then put the same numbers on the element itself, and log it.
+  var badTicks = 0, forced = false, placeLogged = '';
+  function expected() {
+    var c = crop || [0, 1, 0, 1], W = window.innerWidth, H = window.innerHeight;
+    var w = W / (c[1] - c[0]), h = H / (c[3] - c[2]);
+    return { l: -c[0] * w, t: -c[2] * h, w: w, h: h };
+  }
+  function force() {
+    var e = expected(), s = video.style;
+    var set = { position: 'fixed', left: e.l + 'px', top: e.t + 'px', width: e.w + 'px', height: e.h + 'px', inset: 'auto',
+      'max-width': 'none', 'max-height': 'none', 'min-width': '0', 'min-height': '0', 'object-fit': 'fill', transform: 'none',
+      margin: '0', padding: '0', border: '0', 'z-index': '2147483646', display: 'block', background: '#000' };
+    s.setProperty('inset', 'auto', 'important');
+    for (var k in set) if (k !== 'inset') s.setProperty(k, set[k], 'important');
+  }
+  function verifyPlace() {
+    var e = expected(), r = video.getBoundingClientRect();
+    var ok = Math.abs(r.width - e.w) < 2 && Math.abs(r.height - e.h) < 2 && Math.abs(r.left - e.l) < 2 && Math.abs(r.top - e.t) < 2;
+    if (forced) force();
+    if (ok) { badTicks = 0; return; }
+    if (++badTicks < 2) return;
+    var open = false; try { open = video.matches(':popover-open'); } catch (x) { }
+    var why = 'video at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+      ' instead of ' + Math.round(e.l) + ',' + Math.round(e.t) + ' ' + Math.round(e.w) + 'x' + Math.round(e.h) +
+      '; window ' + window.innerWidth + 'x' + window.innerHeight + ' scale ' + window.devicePixelRatio +
+      '; popover ' + (video.showPopover ? (open ? 'open' : 'closed') : 'unsupported') + (forced ? '; already forced' : '; forcing');
+    if (why !== placeLogged) { placeLogged = why; post({ t: 'log', m: why }); }
+    forced = true;
+    force();
   }
 
   // The page keeps its sound muted until someone clicks its volume button, which is hidden here.
@@ -703,7 +838,7 @@ namespace PhoneCorner
       }
     } else {
       deadTicks = 0;
-      if (v !== video) { video = v; crop = null; sentCrop = ''; }
+      if (v !== video) { video = v; crop = null; sentCrop = ''; forced = false; badTicks = 0; }
       count(v);
       if (!CFG.autoCrop) crop = fallbackCrop();
       else consider(detect());
@@ -711,17 +846,26 @@ namespace PhoneCorner
       layout();
       document.documentElement.classList.add('pc-on');
       if (v.getAttribute('popover') !== 'manual') v.setAttribute('popover', 'manual');
-      if (!v.matches(':popover-open')) { showStats(false); try { v.showPopover(); } catch (e) { } }
+      var isOpen = false;
+      try { isOpen = v.matches(':popover-open'); } catch (e) { }
+      if (!isOpen) { showStats(false); try { v.showPopover(); } catch (e) { } }
+      verifyPlace();
     }
     var now = performance.now();
     if (now - lastFpsAt >= 1000) {
       fps = lastFpsAt ? frames * 1000 / (now - lastFpsAt) : 0;
       frames = 0; lastFpsAt = now;
-      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, link: !!(peer && peer.connectionState === 'connected') });
-      if (CFG.stats && live) {
-        statsEl.textContent = Math.round(fps) + ' fps  ' + video.videoWidth + '\u00d7' + video.videoHeight;
-        showStats(true);
-      } else showStats(false);
+      latMs = latN ? latSum / latN : 0;
+      latSum = 0; latN = 0;
+      readRtt();
+      if (now - latLogAt > 60000 && (capN || rcvN)) {
+        latLogAt = now;
+        post({ t: 'log', m: 'delay: ' + (capN ? Math.round(capSum / capN) + ' ms from the KVM sending' : 'no timing reports yet') +
+          ', ' + (rcvN ? Math.round(rcvSum / rcvN) : '?') + ' ms from arrival + half round trip (' + Math.round(rttMs) + ' ms round trip)' });
+        capSum = capN = rcvSum = rcvN = 0;
+      }
+      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, lat: live ? Math.round(latMs) : 0, link: !!(peer && peer.connectionState === 'connected') });
+      paintStats();
     }
   }
 
