@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 [assembly: System.Reflection.AssemblyTitle("Phone Corner")]
-[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.2.0")]
 
 namespace PhoneCorner
 {
@@ -192,7 +192,7 @@ namespace PhoneCorner
             m.Items.Add(Item("Show / hide\t" + _s.Hotkey, ToggleVisible));
             m.Items.Add(Item("Reconnect", () => { if (_mode != null) _mode.Reconnect(); }));
             var pico = _mode as PicoKvmMode;
-            if (pico != null) m.Items.Add(Item("Measure input-to-picture delay (taps the phone's volume key)", pico.MeasureLatency));
+            if (pico != null) m.Items.Add(Item("Measure screen-to-PC delay (open http://<KVM address>/hive/latency on the phone)", pico.MeasureLatency));
             m.Items.Add(new ToolStripSeparator());
 
             var mode = new ToolStripMenuItem("Mode");

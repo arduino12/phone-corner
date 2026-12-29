@@ -312,13 +312,13 @@ namespace PhoneCorner
         }
 
         /// <summary>
-        /// Presses the phone's volume-up key and times how long the picture takes to change
-        /// (then presses volume-down). The result appears in the label on the picture.
+        /// Times the picture from the phone drawing a frame to this PC showing it, using the time
+        /// code of the KVM's page /hive/latency open on the phone. The result appears in the label.
         /// </summary>
         public void MeasureLatency()
         {
             if (_web != null && _web.CoreWebView2 != null)
-                _web.CoreWebView2.ExecuteScriptAsync("window.__pcLatencyTest && window.__pcLatencyTest()");
+                _web.CoreWebView2.ExecuteScriptAsync("window.__pcDelayTest && window.__pcDelayTest()");
         }
 
         public void Relayout()
@@ -401,6 +401,7 @@ namespace PhoneCorner
       if (label === 'rpc') {
         rpcChannel = ch;
         peer = this;
+        window.__pcPeer = this;
         // Lets the host window send KVM commands (brightness keys and the like).
         window.__pcRpc = function (method, params) {
           try { ch.send(JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: method, params: params || {} })); return true; } catch (e) { return false; }
@@ -599,7 +600,7 @@ namespace PhoneCorner
         if (md.receiveTime > 0) { var r = disp - md.receiveTime + rttMs / 2; rcvN++; rcvSum += r; if (d < 0 || d > 3000) d = r; }
         if (d >= 0 && d < 3000) { latSum += d; latN++; }
       }
-      if (lt) testFrame(now, md);
+      if (dt) dtFrame(now, md);
       if (counting === v && v.isConnected) v.requestVideoFrameCallback(cb);
     };
     v.requestVideoFrameCallback(cb);
@@ -607,8 +608,22 @@ namespace PhoneCorner
 
   // ---- delay ----
   var latSum = 0, latN = 0, latMs = 0, rttMs = 0, capSum = 0, capN = 0, rcvSum = 0, rcvN = 0, latLogAt = 0;
+  // The browser holds received frames back to smooth out uneven arrival, and after any hiccup
+  // it keeps a long hold (over 100 ms was measured) for minutes. A remote screen wants the
+  // newest frame at once, so the picture is asked to play with no hold-back at all.
+  function lowDelay() {
+    if (window.__pcKeepBuffer) return;
+    try {
+      peer.getReceivers().forEach(function (r) {
+        if (!r.track || r.track.kind !== 'video') return;
+        if ('jitterBufferTarget' in r && r.jitterBufferTarget !== 0) r.jitterBufferTarget = 0;
+        if ('playoutDelayHint' in r && r.playoutDelayHint !== 0) r.playoutDelayHint = 0;
+      });
+    } catch (e) { }
+  }
   function readRtt() {
     if (!peer || !peer.getStats) return;
+    lowDelay();
     peer.getStats().then(function (st) {
       st.forEach(function (r) {
         if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime >= 0) rttMs = r.currentRoundTripTime * 1000;
@@ -616,55 +631,78 @@ namespace PhoneCorner
     }, function () { });
   }
 
-  // Input-to-picture test: press volume-up on the phone (a hive KVM command) and time until the
-  // phone's picture changes; volume-down afterwards puts the level back. Needs a still picture.
-  var lt = null, testText = '', testUntil = 0;
+  // Screen-to-PC test. The phone shows the KVM's page /hive/latency: the KVM's clock in
+  // milliseconds as a block code (8 x 3 blocks in a green frame), redrawn on every frame. This
+  // side sets its own clock to the KVM's the same way, reads the code out of every frame it
+  // shows, and the difference is the delay from the phone drawing a frame to this PC showing it.
+  var dt = null, testText = '', testUntil = 0;
   var tcv = document.createElement('canvas');
-  tcv.width = 160; tcv.height = 160;
+  tcv.width = 480; tcv.height = 270;
   var tcx = tcv.getContext('2d', { willReadFrequently: true });
-  function testGrab() {
-    var c = crop || [0, 1, 0, 1], vw = video.videoWidth, vh = video.videoHeight;
-    try { tcx.drawImage(video, c[0] * vw, c[2] * vh, (c[1] - c[0]) * vw, (c[3] - c[2]) * vh, 0, 0, 160, 160); } catch (e) { return null; }
-    return tcx.getImageData(0, 0, 160, 160).data;
+  function dtSync(done) {
+    var best = null, n = 0;
+    (function one() {
+      if (n++ >= 12) { done(best); return; }
+      var a = performance.now();
+      fetch('/hive/time?' + Math.random(), { cache: 'no-store' }).then(function (r) { return r.text(); }).then(function (s) {
+        var b = performance.now();
+        if (!best || b - a < best.rtt) best = { rtt: b - a, off: parseFloat(s) - (a + b) / 2 };
+        one();
+      }, one);
+    })();
   }
-  function testChanged(a, b) {
-    var n = 0;
-    for (var i = 0; i < a.length; i += 4)
-      if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 30) n++;
-    return n;
-  }
-  function testEnd(text) {
-    if (!lt) return;
-    var pressed = lt.phase === 1;
-    lt = null;
-    testText = text; testUntil = performance.now() + 20000;
-    post({ t: 'log', m: 'delay test: ' + text });
-    if (pressed) setTimeout(function () { window.__pcRpc && window.__pcRpc('consumerKey', { usage: 0xEA }); }, 900);
-    paintStats();
-  }
-  function testFrame(now, md) {
-    var f = testGrab();
-    if (!f) { testEnd('test failed (no picture)'); return; }
-    if (lt.phase === 0) {
-      if (!lt.ref) { lt.ref = f; return; }
-      lt.noise = Math.max(lt.noise, testChanged(f, lt.ref));
-      if (++lt.n < 10) return;
-      if (lt.noise > 250) { testEnd('picture is moving: test on a still screen'); return; }
-      lt.ref = f; lt.phase = 1; lt.t0 = performance.now();
-      if (!window.__pcRpc || !window.__pcRpc('consumerKey', { usage: 0xE9 })) { lt.phase = 0; testEnd('test failed (no link to the KVM)'); }
-      return;
+  function dtFrame(now, md) {
+    if (dt.off === null) return;
+    try { tcx.drawImage(video, 0, 0, 480, 270); } catch (e) { return; }
+    var d = tcx.getImageData(0, 0, 480, 270).data, x0 = 480, x1 = -1, y0 = 270, y1 = -1;
+    for (var y = 0; y < 270; y++) {
+      for (var x = 0; x < 480; x++) {
+        var i = (y * 480 + x) * 4;
+        if (d[i + 1] > 140 && d[i] < 110 && d[i + 2] < 110) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
     }
-    if (testChanged(f, lt.ref) > Math.max(lt.noise * 3, 16)) {
-      var at = md && md.expectedDisplayTime ? md.expectedDisplayTime : now;
-      testEnd('input\u2192picture ' + Math.max(0, Math.round(at - lt.t0)) + ' ms');
+    var fw = x1 - x0 + 1, fh = y1 - y0 + 1;
+    if (fw < 40 || fh < 16) { dt.miss++; return; }
+    var tx = fw * 0.05, ty = fh * 0.1, cw = (fw - 2 * tx) / 8, ch = (fh - 2 * ty) / 3, bits = 0;
+    for (var k = 0; k < 24; k++) {
+      var px = Math.round(x0 + tx + (k % 8 + 0.5) * cw), py = Math.round(y0 + ty + (Math.floor(k / 8) + 0.5) * ch), q = (py * 480 + px) * 4;
+      bits = (bits << 1) | (d[q] + d[q + 1] + d[q + 2] > 384 ? 1 : 0);
     }
+    var code = bits >> 8;
+    if ((bits & 255) !== ((~((code >> 8) ^ code)) & 255)) { dt.bad++; return; }
+    var shown = Math.floor((md && md.expectedDisplayTime ? md.expectedDisplayTime : now) + dt.off);
+    var lat = (((shown - code) % 65536) + 65536) % 65536;
+    if (lat > 5000) { dt.bad++; return; }
+    dt.v.push(lat);
   }
-  window.__pcLatencyTest = function () {
-    if (lt) return;
-    if (!video || !kvmReplugs) { testText = kvmReplugs ? 'no picture to test' : 'the test needs the hive KVM firmware'; testUntil = performance.now() + 8000; paintStats(); return; }
-    lt = { phase: 0, ref: null, noise: 0, n: 0, t0: 0 };
-    testText = 'testing\u2026'; testUntil = performance.now() + 6000; paintStats();
-    setTimeout(function () { if (lt) testEnd(lt.phase ? 'no change seen within 4 s' : 'test failed (no frames)'); }, 4500);
+  function dtText(final) {
+    var v = dt.v.slice().sort(function (a, b) { return a - b; });
+    if (!v.length) return final ? 'no time code seen: open http://' + location.host + '/hive/latency on the phone' : 'looking for the time code\u2026';
+    var at = function (p) { return v[Math.min(v.length - 1, Math.floor(p * v.length))]; };
+    return 'screen\u2192PC ' + at(0.5) + ' ms (' + at(0.05) + '\u2013' + at(0.95) + ', ' + v.length + ' frames)';
+  }
+  window.__pcDelayTest = function () {
+    if (dt) return;
+    if (!video) { testText = 'no picture to test'; testUntil = performance.now() + 8000; paintStats(); return; }
+    dt = { off: null, v: [], miss: 0, bad: 0 };
+    testText = 'setting the clock\u2026'; testUntil = performance.now() + 60000; paintStats();
+    dtSync(function (best) {
+      if (!dt) return;
+      if (!best) { dt = null; testText = 'this KVM has no delay test (needs hive firmware 24 or newer)'; testUntil = performance.now() + 10000; paintStats(); return; }
+      dt.off = best.off; dt.rtt = best.rtt;
+      var ticks = 0, timer = setInterval(function () {
+        if (!dt) { clearInterval(timer); return; }
+        ticks++;
+        var done = ticks >= 20 || (ticks >= 8 && !dt.v.length);
+        testText = dtText(done);
+        if (done) {
+          clearInterval(timer);
+          post({ t: 'log', m: 'delay test: ' + testText + '; clock set within ' + (dt.rtt / 2).toFixed(1) + ' ms; frames without code ' + dt.miss + ', unreadable ' + dt.bad });
+          dt = null; testUntil = performance.now() + 60000;
+        }
+        paintStats();
+      }, 1000);
+    });
   };
 
   function paintStats() {

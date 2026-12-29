@@ -234,14 +234,20 @@ Notes:
 
 - Measured on a PicoKVM (app 0.2.0, system 0.1.10) with a phone playing YouTube: 1920×1080,
   50–60 fps; tap and swipe land where you touch; sound and Hebrew typing work.
-- **Delay.** With *Show performance stats* on, the label on the picture reads e.g. `53 fps  36 ms
+- **Delay.** With *Show performance stats* on, the label on the picture reads e.g. `55 fps  41 ms
   1920×1080`. The milliseconds are the time from a frame arriving at this PC until it is on the
   screen (plus half the network round trip); the phone and the KVM's capture and encoding are not
-  in it. For the whole chain use the tray menu's **Measure input-to-picture delay**: it presses the
-  phone's volume-up key through the KVM, times how long until the picture changes, and presses
-  volume-down. It needs a still screen and the hive firmware, and it includes the phone's own
-  reaction time. Measured on a Samsung phone over a LAN: 50–55 fps, 35–50 ms, and 265–390 ms
-  input-to-picture.
+  in it. For the whole chain, open `http://<KVM address>/hive/latency` in the phone's browser (the
+  phone must reach the KVM over Wi-Fi) and choose **Measure screen-to-PC delay** in the tray menu.
+  The page draws the KVM's clock as a block code on every frame; this program sets its clock to
+  the same KVM, reads the code from every frame it shows for 20 seconds, and reports the median
+  and the 5–95 % range. It needs hive firmware 24 or newer. The figure runs from the phone
+  starting to draw a frame to this PC showing it, so the phone's own screen pipeline is in it and
+  the PC monitor's response is not. Measured on a Samsung phone in screen mirroring over a LAN:
+  149 ms (148–165).
+- **No hold-back.** The browser normally holds frames back to smooth uneven arrival and keeps a
+  long hold for minutes after any hiccup (over 100 ms was measured: 231 ms screen-to-PC). The
+  picture is asked to play with no hold-back, which is what brought the figure to 149 ms.
 - This mode needs the three DLLs that `build.ps1` copies next to the exe (`lib/webview2`, from
   Microsoft's WebView2 SDK) and the WebView2 runtime, which Windows 11 includes.
 - If the device has a password, its login page shows in the window; sign in there once.
