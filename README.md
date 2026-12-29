@@ -249,6 +249,10 @@ Notes:
   e.g. `screen→PC 157 ms (141–173, 974 frames) = 119 ms phone+KVM, 38 ms network+PC`: the first
   part runs from the phone drawing a frame until the encoded frame leaves the KVM (phone screen
   pipeline, HDMI, capture, encoding), the second from there to this PC's screen.
+- **Stuck picture.** The page asks the KVM every second whether it has a picture. If the KVM
+  stops answering, or answers that it has a picture while no frame arrives for 20 seconds (seen
+  after the KVM restarted), the page is loaded again. While the KVM says the phone sends
+  nothing, it waits instead.
 - **No hold-back.** The browser normally holds frames back to smooth uneven arrival and keeps a
   long hold for minutes after any hiccup (over 100 ms was measured: 231 ms screen-to-PC). The
   picture is asked to play with no hold-back, which is what brought the figure to 149 ms.
@@ -275,8 +279,9 @@ Notes:
 
 ### Cell door controls (PicoKVM)
 
-With `"KvmDoorToken"` set, the toolbar pill also shows the cell's temperature, a padlock for the
-door switch (green = latched, amber = open), a button that pulses the lock and a button for the
+With `"KvmDoorToken"` set, the toolbar pill also shows the cell's temperature, one padlock
+button that shows the door switch (green closed padlock = door shut, amber open padlock = door
+open, grey = no reading) and pulses the lock when clicked, and a button for the
 cell light's colour. They talk to a small door service on the PicoKVM (`door.sh`, TCP port 7300,
 `"KvmDoorPort"`); the token is the content of `/userdata/door/token` on the device and is stored
 encrypted after the first run. Hover over the temperature to see why something failed.

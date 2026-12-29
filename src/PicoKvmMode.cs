@@ -39,7 +39,9 @@ namespace PhoneCorner
         }
 
         DateTime _lastVideo = DateTime.UtcNow, _lastReload = DateTime.UtcNow;
-        bool _linkUp;       // the page still has its connection to the KVM
+        bool _linkUp;       // the KVM answered the page within the last seconds
+        bool _kvmReady;     // ...and said it has a picture from the phone
+        DateTime _lastStats = DateTime.UtcNow;      // last report of any kind from the page
 
         /// <summary>
         /// After the KVM restarts or drops the session its page can sit on an error screen for
@@ -51,9 +53,14 @@ namespace PhoneCorner
             DateTime now = DateTime.UtcNow;
             if ((now - _lastVideo).TotalSeconds < 12) return;       // _lastVideo: last report of frames from the page
             _fps = 0;
-            // Connected but no frames means the phone sends no picture; reloading would not help
-            // and would only delay the picture when it returns. Reload anyway after a long while.
-            if (_linkUp && (now - _lastVideo).TotalSeconds < 120) return;
+            // A page that stopped reporting is as good as disconnected.
+            bool link = _linkUp && (now - _lastStats).TotalSeconds < 8;
+            // The KVM answers and has no picture: the phone sends nothing, and reloading would
+            // only delay the picture when it returns. Reload anyway after a long while.
+            if (link && !_kvmReady && (now - _lastVideo).TotalSeconds < 120) return;
+            // The KVM answers and has a picture, yet no frame reaches this window: the session
+            // is stuck (seen after the KVM restarted). Give it a little longer, then reload.
+            if (link && _kvmReady && (now - _lastVideo).TotalSeconds < 20) return;
             if ((now - _lastReload).TotalSeconds < 20) return;
             _lastReload = now;
             Log.Write("picokvm: no video, reloading");
@@ -229,6 +236,9 @@ namespace PhoneCorner
                     if (_fps > 0) _lastVideo = DateTime.UtcNow;
                     object link;
                     _linkUp = m.TryGetValue("link", out link) && link is bool && (bool)link;
+                    object ready;
+                    _kvmReady = m.TryGetValue("ready", out ready) && ready is bool && (bool)ready;
+                    _lastStats = DateTime.UtcNow;
                     SetStatus(_fps > 0 ? "Connected" : "Waiting for video");
                 }
             }
@@ -393,6 +403,13 @@ namespace PhoneCorner
   // on the page's RPC channel): USB is then the newest output again. The page is reloaded
   // afterwards because the KVM only restarts its audio stream for a new session.
   var kvmReplugs = false, peer = null;
+  // The KVM is asked every second whether it has a picture. An answer proves the link is alive
+  // (the connection state alone can stay 'connected' on a dead session), and tells the host
+  // window whether missing frames mean 'the phone sends nothing' or 'this page is stuck'.
+  var rpcOkAt = 0, kvmReady = false;
+  function askKvm() {
+    try { if (rpcChannel && rpcChannel.readyState === 'open') rpcChannel.send(JSON.stringify({ jsonrpc: '2.0', id: 899998, method: 'getVideoState', params: {} })); } catch (e) { }
+  }
   var rpcChannel = null, rpcId = 900000, totalFrames = 0, seenFrames = 0, stillTicks = 0, replugging = false;
   try {
     var origCreate = RTCPeerConnection.prototype.createDataChannel;
@@ -414,6 +431,7 @@ namespace PhoneCorner
           try {
             var m = JSON.parse(ev.data);
             if (m.id === 899999 && m.result && m.result.usbReplugOnVideoReturn) kvmReplugs = true;
+            if (m.id === 899998) { rpcOkAt = performance.now(); kvmReady = !!(m.result && m.result.ready); }
           } catch (e) { }
         });
       }
@@ -939,7 +957,9 @@ namespace PhoneCorner
           ', ' + (rcvN ? Math.round(rcvSum / rcvN) : '?') + ' ms from arrival + half round trip (' + Math.round(rttMs) + ' ms round trip)' });
         capSum = capN = rcvSum = rcvN = 0;
       }
-      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, lat: live ? Math.round(latMs) : 0, link: !!(peer && peer.connectionState === 'connected') });
+      askKvm();
+      var linked = rpcOkAt > 0 && now - rpcOkAt < 5000;
+      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, lat: live ? Math.round(latMs) : 0, link: linked, ready: linked && kvmReady });
       paintStats();
     }
   }
