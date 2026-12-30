@@ -249,6 +249,10 @@ Notes:
   e.g. `screen→PC 157 ms (141–173, 974 frames) = 119 ms phone+KVM, 38 ms network+PC`: the first
   part runs from the phone drawing a frame until the encoded frame leaves the KVM (phone screen
   pipeline, HDMI, capture, encoding), the second from there to this PC's screen.
+- **One viewer at a time.** The KVM shows the phone to one viewer. When another one (a browser,
+  a second Phone Corner) connects, this window says so and waits; a click on it, or Reconnect
+  in the tray menu, takes the phone back. It does not reconnect by itself, because the two
+  viewers would then throw each other out every few seconds.
 - **Stuck picture.** The page asks the KVM every second whether it has a picture. If the KVM
   stops answering, or answers that it has a picture while no frame arrives for 20 seconds (seen
   after the KVM restarted), the page is loaded again. While the KVM says the phone sends

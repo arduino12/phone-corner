@@ -41,6 +41,9 @@ namespace PhoneCorner
         DateTime _lastVideo = DateTime.UtcNow, _lastReload = DateTime.UtcNow;
         bool _linkUp;       // the KVM answered the page within the last seconds
         bool _kvmReady;     // ...and said it has a picture from the phone
+        // The KVM serves one viewer. When another one connects, this page is told so and stops.
+        // Reloading then would throw the other viewer out, who would do the same to us, for ever.
+        bool _taken;
         DateTime _lastStats = DateTime.UtcNow;      // last report of any kind from the page
 
         /// <summary>
@@ -53,6 +56,7 @@ namespace PhoneCorner
             DateTime now = DateTime.UtcNow;
             if ((now - _lastVideo).TotalSeconds < 12) return;       // _lastVideo: last report of frames from the page
             _fps = 0;
+            if (_taken && (now - _lastStats).TotalSeconds < 8) return;
             // A page that stopped reporting is as good as disconnected.
             bool link = _linkUp && (now - _lastStats).TotalSeconds < 8;
             // The KVM answers and has no picture: the phone sends nothing, and reloading would
@@ -239,7 +243,11 @@ namespace PhoneCorner
                     object ready;
                     _kvmReady = m.TryGetValue("ready", out ready) && ready is bool && (bool)ready;
                     _lastStats = DateTime.UtcNow;
-                    SetStatus(_fps > 0 ? "Connected" : "Waiting for video");
+                    object taken;
+                    bool wasTaken = _taken;
+                    _taken = m.TryGetValue("taken", out taken) && taken is bool && (bool)taken;
+                    if (_taken && !wasTaken) Log.Write("picokvm: another viewer took the KVM; not reconnecting");
+                    SetStatus(_fps > 0 ? "Connected" : _taken ? "Another viewer is using this KVM (Reconnect takes it back)" : "Waiting for video");
                 }
             }
             catch (Exception ex)
@@ -313,6 +321,7 @@ namespace PhoneCorner
         public void Reconnect()
         {
             _fps = 0;
+            _taken = false;
             if (_web != null && _web.CoreWebView2 != null)
             {
                 Uri uri = KvmUri();
@@ -387,6 +396,9 @@ namespace PhoneCorner
 (function () {
   if (window.__phoneCorner) return;
   window.__phoneCorner = true;
+  // This window does its own cropping and takes mouse and touch as they are: keep the KVM
+  // page's own phone view (crop, mouse capture) off here.
+  try { localStorage.setItem('hivePhoneView', '0'); } catch (e) { }
   var CFG = { autoCrop: __AUTOCROP__, aspect: __ASPECT__, stats: __STATS__, audio: __AUDIO__, mic: __MIC__, cam: __CAM__ };
   var video = null, crop = null, sentCrop = '', frames = 0, fps = 0, lastFpsAt = 0;
   var shrinkRun = 0, lastCand = null, deadTicks = 0, tick = 0, counting = null;
@@ -497,7 +509,11 @@ namespace PhoneCorner
   var msgEl = document.createElement('div');
   msgEl.id = 'pc-msg';
   msgEl.setAttribute('popover', 'manual');
-  msgEl.innerHTML = '<i></i><div>No picture from the phone</div><small>Waiting for it to send its screen.<br>Check that the phone is connected and unlocked.</small>';
+  var MSG_IDLE = '<i></i><div>No picture from the phone</div><small>Waiting for it to send its screen.<br>Check that the phone is connected and unlocked.</small>';
+  var MSG_TAKEN = '<i></i><div>Another viewer is using this phone</div><small>The KVM shows the phone to one viewer at a time.<br>Click here to take it back.</small>';
+  var msgTaken = false;
+  msgEl.innerHTML = MSG_IDLE;
+  msgEl.addEventListener('click', function () { if (msgTaken) post({ t: 'reload' }); });
   var idleTicks = 0, idleFrames = -1;
   // The window reloads this page while there is no picture; start with the message up then.
   try { if (sessionStorage.getItem('pc-nopic') === '1') idleTicks = 6; } catch (e) { }
@@ -507,6 +523,14 @@ namespace PhoneCorner
     if (document.visibilityState !== 'visible') { idleTicks = 0; return; }
     if (totalFrames !== idleFrames && idleFrames !== -1) idleTicks = 0; else idleTicks++;
     idleFrames = totalFrames;
+    var taken = location.pathname.indexOf('other-session') >= 0;
+    if (taken !== msgTaken) {
+      msgTaken = taken;
+      msgEl.innerHTML = taken ? MSG_TAKEN : MSG_IDLE;
+      msgEl.style.pointerEvents = taken ? 'auto' : '';
+      msgEl.style.cursor = taken ? 'pointer' : '';
+    }
+    if (taken && idleTicks < 6) idleTicks = 6;
     try {
       var open = msgEl.matches(':popover-open');
       if (idleTicks >= 6 && !open && msgEl.isConnected) { msgEl.showPopover(); sessionStorage.setItem('pc-nopic', '1'); }
@@ -959,7 +983,8 @@ namespace PhoneCorner
       }
       askKvm();
       var linked = rpcOkAt > 0 && now - rpcOkAt < 5000;
-      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, lat: live ? Math.round(latMs) : 0, link: linked, ready: linked && kvmReady });
+      post({ t: 'stats', fps: live ? Math.round(fps * 10) / 10 : 0, lat: live ? Math.round(latMs) : 0, link: linked, ready: linked && kvmReady,
+             taken: location.pathname.indexOf('other-session') >= 0 });
       paintStats();
     }
   }

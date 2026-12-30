@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 [assembly: System.Reflection.AssemblyTitle("Phone Corner")]
-[assembly: System.Reflection.AssemblyVersion("1.1.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.5.0")]
 
 namespace PhoneCorner
 {
@@ -179,14 +179,22 @@ namespace PhoneCorner
         {
             var m = _tray.ContextMenuStrip;
             m.Items.Clear();
+            // The menu is rebuilt on every opening. Set its font and limits each time, so nothing
+            // carried over from an earlier opening (a font rescaled for another monitor's
+            // scaling, a very long status text) can make it grow over the screen.
+            m.Font = SystemFonts.MenuFont;
+            Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            m.MaximumSize = new Size(Math.Max(320, area.Width / 2), area.Height);
 
-            var status = new ToolStripMenuItem(_mode == null ? "—" : _mode.Name + ": " + _mode.Status) { Enabled = false };
+            string statusText = _mode == null ? "—" : _mode.Name + ": " + _mode.Status;
+            statusText = statusText.Replace('\r', ' ').Replace('\n', ' ');
+            if (statusText.Length > 90) statusText = statusText.Substring(0, 89) + "…";
+            var status = new ToolStripMenuItem(statusText) { Enabled = false };
             m.Items.Add(status);
             if (_door != null)
             {
                 string door = _door.Error != null ? "no link" : (_door.Door ?? "…");
-                string temp = string.IsNullOrEmpty(_door.Temp) ? "" : " · " + _door.Temp + " °C";
-                m.Items.Add(new ToolStripMenuItem("Cell door: " + door + temp) { Enabled = false });
+                m.Items.Add(new ToolStripMenuItem("Cell door: " + door) { Enabled = false });
             }
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Show / hide\t" + _s.Hotkey, ToggleVisible));

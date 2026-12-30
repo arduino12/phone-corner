@@ -16,7 +16,7 @@ namespace PhoneCorner
         const int BtnW = 36, BtnH = 30, Pad = 3, Gap = 6; // DIPs
         const int BtnGrip = 0, BtnMin = 1, BtnClose = 2;
         // Door controls of a hive cell (PicoKVM with the door service), left of the three buttons.
-        const int BtnOpen = 3, BtnLed = 4, AreaStatus = 5, StatusW = 92;
+        const int BtnOpen = 3, BtnLed = 4;
 
         readonly Func<Settings> _settings;
         readonly Func<IPhoneMode> _mode;
@@ -127,18 +127,17 @@ namespace PhoneCorner
         }
 
         /// <summary>Width of the door controls, 0 when this cell has none.</summary>
-        int DoorDip { get { return _door() != null ? StatusW + 2 * BtnW : 0; } }
+        int DoorDip { get { return _door() != null ? 2 * BtnW : 0; } }
 
         Rectangle ButtonRect(int i)
         {
-            if (i == AreaStatus) return new Rectangle(S(Pad), S(Pad), S(StatusW), S(BtnH));
-            if (i >= BtnOpen) return new Rectangle(S(Pad + StatusW) + (i - BtnOpen) * S(BtnW), S(Pad), S(BtnW), S(BtnH));
+            if (i >= BtnOpen) return new Rectangle(S(Pad) + (i - BtnOpen) * S(BtnW), S(Pad), S(BtnW), S(BtnH));
             return new Rectangle(S(Pad + DoorDip) + i * S(BtnW), S(Pad), S(BtnW), S(BtnH));
         }
 
         int HitTest(Point p)
         {
-            int n = _door() != null ? 6 : 3;
+            int n = _door() != null ? 5 : 3;
             for (int i = 0; i < n; i++) if (ButtonRect(i).Contains(p)) return i;
             return -1;
         }
@@ -241,24 +240,14 @@ namespace PhoneCorner
         {
             var d = _door();
             if (d == null) return;
-            var sr = ButtonRect(AreaStatus);
-            using (var font = new Font("Segoe UI", 9f))
-            {
-                string text;
-                Color col = fg;
-                if (_flash != null) { text = _flash; col = _flashBad ? Color.FromArgb(255, 120, 110) : Color.FromArgb(120, 220, 140); }
-                else if (d.Error != null) { text = "No door link"; col = Color.FromArgb(150, 156, 166); }
-                else text = (d.Temp ?? "--") + "°C";
-                var tr = new Rectangle(sr.X + S(6), sr.Y, sr.Width - S(8), sr.Height);
-                TextRenderer.DrawText(g, text, font, tr, col, BackColor,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            }
             // One button shows the door switch and opens the lock: a green closed padlock while
             // the door is shut, an amber open padlock while it is open, grey with no reading.
             var or = ButtonRect(BtnOpen);
             bool known = d.Error == null && (d.Door == "closed" || d.Door == "open");
             bool closed = known && d.Door == "closed";
             Color lc = !known ? Color.FromArgb(150, 156, 166) : closed ? Color.FromArgb(110, 215, 130) : Color.FromArgb(255, 190, 80);
+            // A failed open shows as a red padlock for a few seconds; the tooltip says why.
+            if (_flash != null && _flashBad) lc = Color.FromArgb(255, 110, 100);
             using (var p2 = new Pen(lc, pen.Width) { StartCap = pen.StartCap, EndCap = pen.EndCap })
                 DrawLock(g, p2, or.X + or.Width / 2f - (closed ? 0 : S(2)), or.Y + or.Height / 2f, !closed);
             // LED button: the current colour
@@ -329,16 +318,13 @@ namespace PhoneCorner
             switch (i)
             {
                 case BtnOpen:
-                    if (d == null || d.Error != null) return "Open the cell door (no door reading)";
+                    if (_flash != null && _flashBad) return _flash + (_flashDetail != null ? ": " + _flashDetail : "");
+                    if (d == null) return "Open the cell door";
+                    if (d.Error != null) return "Open the cell door (no door link: " + d.Error + ")";
                     if (d.Door == "closed") return "Cell door is closed · click to open the lock";
                     if (d.Door == "open") return "Cell door is open · click to pulse the lock again";
                     return "Open the cell door (door switch not read yet)";
                 case BtnLed: return "Cell light colour";
-                case AreaStatus:
-                    if (d == null) return null;
-                    if (_flash != null && _flashDetail != null) return _flashDetail;
-                    if (d.Error != null) return d.Error;
-                    return d.Temp == null ? "No temperature sensor" : "Cell temperature " + d.Temp + " °C";
                 case BtnGrip: return "Drag to move (snaps to the nearest corner)";
                 case BtnMin: return hidden ? "Show phone" : "Minimize";
                 case BtnClose: return "Close Phone Corner";
