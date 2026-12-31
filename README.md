@@ -261,7 +261,13 @@ Notes:
   long hold for minutes after any hiccup (over 100 ms was measured: 231 ms screen-to-PC). The
   picture is asked to play with no hold-back, which is what brought the figure to 149 ms.
 - This mode needs the three DLLs that `build.ps1` copies next to the exe (`lib/webview2`, from
-  Microsoft's WebView2 SDK) and the WebView2 runtime, which Windows 11 includes.
+  Microsoft's WebView2 SDK) and the WebView2 runtime, which Windows 11 includes. Version 114 or
+  newer is recommended. The tray menu says so when it is older; the picture is then laid out in a
+  plainer way (tried only by switching the newer parts off in a current browser), and before
+  version 102 a KVM on `https://` with its own certificate cannot be accepted. The version is in
+  `phone-corner.log`. Update: Microsoft's "Evergreen" WebView2 Runtime installer.
+- **Relative mouse mode:** a click on the picture holds the mouse in it. Hold Esc for 3 seconds to
+  release it; a short Esc goes to the phone. On an `http://` address this needs hive firmware 34.
 - If the device has a password, its login page shows in the window; sign in there once.
 - **Sound:** in the device's web interface open the USB status in the bottom bar and pick
   *UAC (USB Audio Card)*. The phone then plays through the KVM and Phone Corner unmutes it
@@ -319,6 +325,7 @@ Then set `"Mode": "kvm"` and `"KvmUrl": "http://localhost:8765"`.
 - `src/KvmMode.cs`, `KvmSession.cs`, `KvmWindow.cs`, `KvmProtocol.cs`: video, cropping, touch → HID,
   and the ESPKVM/PiKVM wire formats.
 - `src/PicoKvmMode.cs`: PicoKVM / JetKVM mode (WebView2 and the script injected into the device's page).
+- `src/EscHold.cs`: Esc while the mouse is held in the picture (PicoKVM mode).
 - `src/PhoneToolbar.cs`: drag / minimize / close pill, plus the cell door controls.
 - `src/DoorClient.cs`: talks to the door service on the PicoKVM.
 - `src/Placement.cs`: corner placement and rounded corners.

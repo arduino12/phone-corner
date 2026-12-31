@@ -28,6 +28,12 @@ namespace PhoneCorner
         bool _hidden, _dragging;
         string _status = "Starting…";
         double _fps, _latency;
+        // The runtime from which everything here works as intended: popovers came with 114. Older
+        // ones get a plainer layout; before 102 they cannot accept the KVM's own certificate.
+        const int GoodRuntime = 114;
+        string _note = "";
+        bool _ready;        // the page's script is registered; without it the page must not be opened
+        readonly EscHold _esc;
 
         public event Action StatusChanged;
 
@@ -36,6 +42,9 @@ namespace PhoneCorner
             _s = s;
             _aspect = s.KvmPhoneAspect > 0 ? s.KvmPhoneAspect : 1080.0 / 2340.0;
             _redock.Tick += (o, e) => { Place(); Watchdog(); };
+            _esc = new EscHold(() => _win == null || _win.IsDisposed ? IntPtr.Zero : _win.Handle,
+                () => Page("window.__pcEsc && window.__pcEsc()"),
+                () => Page("document.exitPointerLock()"));
         }
 
         DateTime _lastVideo = DateTime.UtcNow, _lastReload = DateTime.UtcNow;
@@ -52,7 +61,7 @@ namespace PhoneCorner
         /// </summary>
         void Watchdog()
         {
-            if (_web == null || _web.CoreWebView2 == null || _hidden) return;
+            if (!_ready || _web == null || _web.CoreWebView2 == null || _hidden) return;
             DateTime now = DateTime.UtcNow;
             if ((now - _lastVideo).TotalSeconds < 12) return;       // _lastVideo: last report of frames from the page
             _fps = 0;
@@ -77,9 +86,10 @@ namespace PhoneCorner
         {
             get
             {
-                if (_fps <= 0) return _status;
-                string t = _status + " · " + Math.Round(_fps) + " fps";
-                return _latency > 0 ? t + " · " + Math.Round(_latency) + " ms" : t;
+                string t = _status;
+                if (_fps > 0) t += " · " + Math.Round(_fps) + " fps";
+                if (_fps > 0 && _latency > 0) t += " · " + Math.Round(_latency) + " ms";
+                return _note.Length > 0 ? t + " · " + _note : t;
             }
         }
 
@@ -122,17 +132,27 @@ namespace PhoneCorner
                 if (_win == null || _win.IsDisposed) return;
 
                 var core = _web.CoreWebView2;
-                var st = core.Settings;
-                st.AreDefaultContextMenusEnabled = false;   // press-and-hold must reach the phone
-                st.IsStatusBarEnabled = false;
-                st.IsZoomControlEnabled = false;
-                st.IsPinchZoomEnabled = false;              // pinch goes to the phone, not to the page
-                st.IsSwipeNavigationEnabled = false;
-                st.AreBrowserAcceleratorKeysEnabled = false; // F5, Ctrl+R etc. go to the phone
-                st.IsPasswordAutosaveEnabled = false;
-                st.IsGeneralAutofillEnabled = false;
+                int major;
+                string version = env.BrowserVersionString ?? "";
+                int.TryParse(version.Split('.')[0], out major);
+                Log.Write("picokvm: WebView2 runtime " + version);
+                _note = major > 0 && major < GoodRuntime ? "WebView2 " + major + " is old, update it" : "";
 
-                core.ServerCertificateErrorDetected += OnCertificateError;
+                // First what this mode cannot do without; every runtime has these.
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(Script());
+                core.WebMessageReceived += OnMessage;
+                core.NavigationStarting += (o, e) => _esc.Set(false);      // a new page holds no mouse
+                core.NavigationCompleted += (o, e) =>
+                {
+                    if (!e.IsSuccess) SetStatus("Cannot open " + uri.Host + " (" + e.WebErrorStatus + ")");
+                    else if (_fps <= 0) SetStatus("Waiting for video from " + uri.Host);
+                };
+                core.ProcessFailed += (o, e) =>
+                {
+                    _esc.Set(false);
+                    Log.Write("picokvm: WebView2 process failed: " + e.ProcessFailedKind);
+                    SetStatus("WebView2 stopped (" + e.ProcessFailedKind + "); use Reconnect");
+                };
                 // The page may open this PC's microphone, and only when the setting allows it.
                 core.PermissionRequested += (o, e) =>
                 {
@@ -142,18 +162,23 @@ namespace PhoneCorner
                     bool ours = kvm != null && Uri.TryCreate(e.Uri, UriKind.Absolute, out asking) && asking.Host == kvm.Host;
                     e.State = ours && (mic ? _s.KvmMic : _s.KvmCamera) ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
                 };
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(Script());
-                core.WebMessageReceived += OnMessage;
-                core.NavigationCompleted += (o, e) =>
-                {
-                    if (!e.IsSuccess) SetStatus("Cannot open " + uri.Host + " (" + e.WebErrorStatus + ")");
-                    else if (_fps <= 0) SetStatus("Waiting for video from " + uri.Host);
-                };
-                core.ProcessFailed += (o, e) =>
-                {
-                    Log.Write("picokvm: WebView2 process failed: " + e.ProcessFailedKind);
-                    SetStatus("WebView2 stopped (" + e.ProcessFailedKind + "); use Reconnect");
-                };
+
+                // Then the refinements. Each belongs to some later runtime, and an older one
+                // throws on it: that must cost only the one feature.
+                var st = core.Settings;
+                Optional("context menu", () => st.AreDefaultContextMenusEnabled = false);   // press-and-hold must reach the phone
+                Optional("status bar", () => st.IsStatusBarEnabled = false);
+                Optional("zoom", () => st.IsZoomControlEnabled = false);
+                Optional("pinch", () => st.IsPinchZoomEnabled = false);              // pinch goes to the phone, not to the page
+                Optional("swipe", () => st.IsSwipeNavigationEnabled = false);
+                Optional("browser keys", () => st.AreBrowserAcceleratorKeysEnabled = false); // F5, Ctrl+R etc. go to the phone
+                Optional("passwords", () => st.IsPasswordAutosaveEnabled = false);
+                Optional("autofill", () => st.IsGeneralAutofillEnabled = false);
+                bool certs = Optional("certificate check", () => core.ServerCertificateErrorDetected += OnCertificateError);
+                if (!certs && uri.Scheme == Uri.UriSchemeHttps)
+                    Log.Write("picokvm: this runtime cannot accept the KVM's own certificate; update WebView2 or use http://");
+
+                _ready = true;
                 SetStatus("Connecting to " + uri.Host);
                 core.Navigate(uri.ToString());
             }
@@ -165,6 +190,18 @@ namespace PhoneCorner
             {
                 Log.Write("picokvm: " + ex);
                 SetStatus("WebView2: " + ex.Message);
+            }
+        }
+
+        static bool Optional(string what, Action set)
+        {
+            try { set(); return true; }
+            catch (Exception ex)
+            {
+                string m = ex.Message;
+                int nl = m.IndexOfAny(new[] { '\r', '\n' });
+                Log.Write("picokvm: WebView2 without '" + what + "': " + (nl > 0 ? m.Substring(0, nl) : m));
+                return false;
             }
         }
 
@@ -226,6 +263,10 @@ namespace PhoneCorner
                 else if (t == "log")
                 {
                     Log.Write("picokvm: " + m["m"]);
+                }
+                else if (t == "lock")
+                {
+                    _esc.Set(m["on"] is bool && (bool)m["on"]);
                 }
                 else if (t == "reload")
                 {
@@ -322,7 +363,7 @@ namespace PhoneCorner
         {
             _fps = 0;
             _taken = false;
-            if (_web != null && _web.CoreWebView2 != null)
+            if (_ready && _web != null && _web.CoreWebView2 != null)
             {
                 Uri uri = KvmUri();
                 if (uri != null) _web.CoreWebView2.Navigate(uri.ToString());
@@ -338,6 +379,11 @@ namespace PhoneCorner
         {
             if (_web != null && _web.CoreWebView2 != null)
                 _web.CoreWebView2.ExecuteScriptAsync("window.__pcDelayTest && window.__pcDelayTest()");
+        }
+
+        void Page(string script)
+        {
+            if (_web != null && _web.CoreWebView2 != null) _web.CoreWebView2.ExecuteScriptAsync(script);
         }
 
         public void Relayout()
@@ -356,6 +402,7 @@ namespace PhoneCorner
         {
             _redock.Stop();
             _redock.Dispose();
+            _esc.Dispose();
             if (_web != null) _web.Dispose();
             _web = null;
             if (_win != null) _win.Dispose();
@@ -479,18 +526,48 @@ namespace PhoneCorner
     }, 2500);
   }
 
+  // ---- top layer ----
+  var POP = typeof HTMLElement.prototype.showPopover === 'function';
+  function isOpen(el) {
+    if (!POP) return el.hasAttribute('data-pc-open');
+    try { return el.matches(':popover-open'); } catch (e) { return false; }
+  }
+  function openTop(el) { if (POP) el.showPopover(); else el.setAttribute('data-pc-open', ''); }
+  function closeTop(el) { if (POP) el.hidePopover(); else el.removeAttribute('data-pc-open'); }
+  // Marks the elements around the video, so none of them moves or clips it.
+  function markPath(v) {
+    var old = document.querySelectorAll('[data-pc-path]');
+    for (var i = 0; i < old.length; i++) if (!v || !old[i].contains(v)) old[i].removeAttribute('data-pc-path');
+    for (var p = v && v.parentElement; p && p !== document.body; p = p.parentElement)
+      if (!p.hasAttribute('data-pc-path')) p.setAttribute('data-pc-path', '');
+  }
+
+  var PLACED = ' { position: fixed !important; inset: auto !important; display: block !important;' +
+    ' border: 0 !important; padding: 0 !important; background: #000 !important; overflow: hidden !important; opacity: 1 !important; filter: none !important;' +
+    ' left: var(--pc-l) !important; top: var(--pc-t) !important; width: var(--pc-w) !important; height: var(--pc-h) !important;' +
+    ' max-width: none !important; max-height: none !important; min-width: 0 !important; min-height: 0 !important;' +
+    ' object-fit: fill !important; transform: none !important; transition: none !important; animation: none !important;' +
+    ' margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; touch-action: none !important; cursor: default !important; }';
+
   var css = document.createElement('style');
   css.textContent =
     'html.pc-on, html.pc-on body { overflow: hidden !important; background: #000 !important; touch-action: none !important; }' +
     // The video is shown as a popover: that puts it in the browser's top layer, above every
     // other part of the page and outside any clipping or transform of its parents.
     'html.pc-on video:popover-open::backdrop { background: #000; }' +
-    'html.pc-on video:popover-open { position: fixed !important; inset: auto !important; display: block !important;' +
-    ' border: 0 !important; padding: 0 !important; background: #000 !important; overflow: hidden !important; opacity: 1 !important; filter: none !important;' +
-    ' left: var(--pc-l) !important; top: var(--pc-t) !important; width: var(--pc-w) !important; height: var(--pc-h) !important;' +
-    ' max-width: none !important; max-height: none !important; min-width: 0 !important; min-height: 0 !important;' +
-    ' object-fit: fill !important; transform: none !important; transition: none !important; animation: none !important;' +
-    ' margin: 0 !important; border-radius: 0 !important; box-shadow: none !important; touch-action: none !important; cursor: default !important; }' +
+    'html.pc-on video:popover-open' + PLACED +
+    // Without popovers (WebView2 before 114): everything but the video is made invisible, and
+    // the video's parents are kept from moving or clipping it. A rule an old browser cannot
+    // read is dropped whole, so these stand apart from the popover ones.
+    'html.pc-on video[data-pc-open]' + PLACED +
+    'html.pc-plain.pc-on body * { visibility: hidden !important; }' +
+    'html.pc-plain.pc-on body video[data-pc-open], html.pc-plain body #pc-stats, html.pc-plain body #pc-msg, html.pc-plain body #pc-msg * { visibility: visible !important; }' +
+    '[data-pc-path] { transform: none !important; translate: none !important; scale: none !important; rotate: none !important; filter: none !important;' +
+    ' backdrop-filter: none !important; perspective: none !important; contain: none !important; container-type: normal !important; will-change: auto !important;' +
+    ' animation: none !important; overflow: visible !important; clip-path: none !important; opacity: 1 !important; }' +
+    'html.pc-plain #pc-stats:not([data-pc-open]), html.pc-plain #pc-msg:not([data-pc-open]) { display: none; }' +
+    'html.pc-plain #pc-stats[data-pc-open] { display: block; }' +
+    'html.pc-plain #pc-msg { z-index: 2147483646; }' +
     '#pc-stats { position: fixed; z-index: 2147483647; font: 11px Segoe UI, sans-serif; color: #fff; white-space: nowrap;' +
     ' background: rgba(0,0,0,.55); padding: 2px 6px; border-radius: 6px; pointer-events: none;' +
     ' inset: 6px auto auto 50%; transform: translateX(-50%); margin: 0; border: 0; overflow: hidden; }' +
@@ -498,7 +575,9 @@ namespace PhoneCorner
     '#pc-msg { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; border: 0;' +
     ' padding: 0 18px; box-sizing: border-box; background: #0b0d10; color: #e8eaed; font: 15px Segoe UI, sans-serif;' +
     ' text-align: center; pointer-events: none; }' +
-    '#pc-msg:popover-open { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }' +
+    '#pc-msg:popover-open { display: flex; }' +
+    '#pc-msg[data-pc-open] { display: flex; }' +
+    '#pc-msg { flex-direction: column; align-items: center; justify-content: center; gap: 10px; }' +
     '#pc-msg small { color: #9aa0a6; font-size: 12px; line-height: 1.4; }' +
     '#pc-msg i { width: 34px; height: 56px; border: 2px solid #5f6368; border-radius: 7px; opacity: .8; }';
 
@@ -532,21 +611,22 @@ namespace PhoneCorner
     }
     if (taken && idleTicks < 6) idleTicks = 6;
     try {
-      var open = msgEl.matches(':popover-open');
-      if (idleTicks >= 6 && !open && msgEl.isConnected) { msgEl.showPopover(); sessionStorage.setItem('pc-nopic', '1'); }
-      else if (idleTicks === 0 && open) { msgEl.hidePopover(); sessionStorage.removeItem('pc-nopic'); }
+      var open = isOpen(msgEl);
+      if (idleTicks >= 6 && !open && msgEl.isConnected) { openTop(msgEl); sessionStorage.setItem('pc-nopic', '1'); }
+      else if (idleTicks === 0 && open) { closeTop(msgEl); sessionStorage.removeItem('pc-nopic'); }
     } catch (e) { }
   }
 
   function showStats(on) {
     try {
-      var open = statsEl.matches(':popover-open');
-      if (on && !open && statsEl.isConnected) statsEl.showPopover();
-      else if (!on && open) statsEl.hidePopover();
+      var open = isOpen(statsEl);
+      if (on && !open && statsEl.isConnected) openTop(statsEl);
+      else if (!on && open) closeTop(statsEl);
     } catch (e) { }
   }
 
   function mount() {
+    if (!POP) document.documentElement.classList.add('pc-plain');
     if (!css.isConnected && document.head) document.head.appendChild(css);
     if (!statsEl.isConnected && document.body) document.body.appendChild(statsEl);
     if (!msgEl.isConnected && document.body) document.body.appendChild(msgEl);
@@ -804,6 +884,7 @@ namespace PhoneCorner
     return { l: -c[0] * w, t: -c[2] * h, w: w, h: h };
   }
   function force() {
+    markPath(video);
     var e = expected(), s = video.style;
     var set = { position: 'fixed', left: e.l + 'px', top: e.t + 'px', width: e.w + 'px', height: e.h + 'px', inset: 'auto',
       'max-width': 'none', 'max-height': 'none', 'min-width': '0', 'min-height': '0', 'object-fit': 'fill', transform: 'none',
@@ -817,7 +898,7 @@ namespace PhoneCorner
     if (forced) force();
     if (ok) { badTicks = 0; return; }
     if (++badTicks < 2) return;
-    var open = false; try { open = video.matches(':popover-open'); } catch (x) { }
+    var open = isOpen(video);
     var why = 'video at ' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
       ' instead of ' + Math.round(e.l) + ',' + Math.round(e.t) + ' ' + Math.round(e.w) + 'x' + Math.round(e.h) +
       '; window ' + window.innerWidth + 'x' + window.innerHeight + ' scale ' + window.devicePixelRatio +
@@ -951,7 +1032,8 @@ namespace PhoneCorner
       if (++deadTicks > 6) {
         document.documentElement.classList.remove('pc-on');
         showStats(false);
-        if (v && v.matches(':popover-open')) { try { v.hidePopover(); } catch (e) { } v.removeAttribute('popover'); }
+        if (v && isOpen(v)) { try { closeTop(v); } catch (e) { } v.removeAttribute('popover'); }
+        markPath(null);
       }
     } else {
       deadTicks = 0;
@@ -963,9 +1045,8 @@ namespace PhoneCorner
       layout();
       document.documentElement.classList.add('pc-on');
       if (v.getAttribute('popover') !== 'manual') v.setAttribute('popover', 'manual');
-      var isOpen = false;
-      try { isOpen = v.matches(':popover-open'); } catch (e) { }
-      if (!isOpen) { showStats(false); try { v.showPopover(); } catch (e) { } }
+      if (!POP) markPath(v);
+      if (!isOpen(v)) { showStats(false); try { openTop(v); } catch (e) { } }
       verifyPlace();
     }
     var now = performance.now();
@@ -988,6 +1069,23 @@ namespace PhoneCorner
       paintStats();
     }
   }
+
+  // ---- mouse held in the picture ----
+  // In relative mouse mode the KVM's page takes the mouse (pointer lock) on a click. The host
+  // window is told, and then keeps Esc from the browser: see EscHold.cs. A short Esc comes back
+  // here, to be typed on the phone.
+  document.addEventListener('pointerlockchange', function () {
+    var on = !!document.pointerLockElement;
+    post({ t: 'lock', on: on });
+    if (dt) return;
+    testText = on ? 'hold Esc for 3 seconds to release the mouse' : '';
+    testUntil = on ? performance.now() + 4000 : 0;
+    paintStats();
+  });
+  window.__pcEsc = function () {
+    fake('keydown', 'Escape', 'Escape', false);
+    setTimeout(function () { fake('keyup', 'Escape', 'Escape', false); }, 40);
+  };
 
   // ---- keyboard language ----
   // The phone gets physical keys, so what it types depends on its own keyboard language, which
